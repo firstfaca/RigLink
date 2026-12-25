@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="riglink-ui-token" content="__RIGLINK_UI_TOKEN__" />
+  <title>RigLink</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <!-- Compact Top Workbench Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+            <path d="M6.5 17.5L17.5 6.5M17.5 6.5H10M17.5 6.5V14" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="6.5" cy="17.5" r="2.7" fill="#ecfdf5"/>
+          </svg>
+        </div>
+        <div class="brand-name">
+          <span>RigLink</span>
+          <span class="ver" id="sb-version">v0.1.0</span>
+        </div>
+      </div>
+
+      <!-- Segmented Tab Navigation -->
+      <nav class="nav-rail" aria-label="Main">
+        <button class="nav-btn active" data-tab="connect">
+          <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          <span data-i18n="nav_connect">远程连接</span>
+        </button>
+        <button class="nav-btn" data-tab="workstation">
+          <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3"/></svg>
+          <span data-i18n="nav_workstation">工作站</span>
+          <span class="nav-count" id="nav-peer-count">0/1</span>
+        </button>
+        <button class="nav-btn" data-tab="transfer">
+          <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 16V4m0 0L3 8m4-4l4 4"/><path d="M17 8v12m0 0l4-4m-4 4l-4-4"/></svg>
+          <span data-i18n="nav_transfer">文件传输</span>
+          <span class="nav-count hidden" id="nav-tx-count">0</span>
+        </button>
+        <button class="nav-btn" data-tab="linkcheck">
+          <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          <span data-i18n="nav_linkcheck">链路检测</span>
+        </button>
+        <button class="nav-btn" data-tab="security">
+          <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span data-i18n="nav_security">安全与权限</span>
+        </button>
+        <button class="nav-btn" data-tab="mcp">
+          <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          <span data-i18n="nav_mcp">MCP 接入</span>
+        </button>
+      </nav>
+
+      <!-- Quick Host Switch, Language & Updates -->
+      <div class="topbar-right">
+        <button class="host-chip" id="sb-host-toggle" onclick="toggleHostQuick()">
+          <span class="dot" id="sb-host-dot"></span>
+          <span><span data-i18n="sb_host_prefix">主机：</span><strong id="sb-host-label">未开启</strong></span>
+        </button>
+        <button class="util-btn" id="btn-lang-toggle" onclick="toggleLanguage()" data-i18n-title="sb_lang_title" title="切换为英文界面 / Switch to English">
+          <span data-i18n="sb_lang_btn">EN</span>
+        </button>
+        <button class="util-btn" id="btn-sb-update" onclick="openUpdatesCard()" data-i18n-title="sb_update_title" title="检查软件更新">
+          <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
+          <span class="upd-badge-dot hidden" id="sb-update-dot"></span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Canvas -->
+    <div class="workspace">
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- TAB 1: Workbench Connect (Hero Trusted Workstation + Asymmetric Controller/Host Split) -->
+      <section id="tab-connect" class="page active">
+        <div id="update-banner" class="update-banner hidden">
+          <span id="update-banner-txt"></span>
+          <div class="row-gap">
+            <a id="update-banner-notes" class="upd-link" target="_blank" rel="noopener" data-i18n="btn_release_notes">更新说明</a>
+            <button class="btn-accent btn-xs" onclick="openUpdatesCard(true)" data-i18n="btn_download_update">下载并更新</button>
+          </div>
+        </div>
+
+        <div id="global-warn" class="strip-warn hidden"></div>
+
+        <!-- Top Strip: Active Trusted Workstation -->
+        <div id="saved-peer-strip" class="peer-hero-bar">
+          <div class="empty-inline" data-i18n="empty_saved_peers">暂未配对工作站，在下方粘贴连接口令即可一键接入。</div>
+        </div>
+
+        <!-- Asymmetric Workbench Grid: Left Controller Connect (Primary) + Right Local Host Panel -->
+        <div class="workbench-grid">
+          <!-- LEFT: Connect to Remote Workstation -->
+          <div class="card">
+            <div class="card-top">
+              <div class="card-title-row">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                <h2 data-i18n="pair_card_title">连接远程工作站</h2>
+              </div>
+              <div class="row-gap">
+                <button class="btn-outline btn-xs" id="btn-scan-lan" onclick="toggleLanPopover()">
+                  <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
+                  <span data-i18n="btn_lan_scan">局域网发现</span>
+                </button>
+                <button class="btn-outline btn-xs" onclick="toggleCoordInline()" data-i18n="btn_coord_addr">Coord ▾</button>
+              </div>
+            </div>
+
+            <div class="card-body">
+              <!-- Inline LAN Discovery Drawer -->
+              <div id="lan-drawer" class="lan-drawer hidden">
+                <div class="lan-drawer-head">
+                  <span data-i18n="lan_drawer_title">局域网发现的主机（UDP :8788）</span>
+                  <div class="row-gap">
+                    <button class="btn-ghost btn-xs" onclick="scanLAN()" data-i18n="btn_rescan">重新扫描</button>
+                    <button class="btn-ghost btn-xs" onclick="document.getElementById('lan-drawer').classList.add('hidden')" data-i18n="btn_collapse">收起</button>
+                  </div>
+                </div>
+                <div id="lan-list" class="lan-items"></div>
+              </div>
+
+              <div class="field-lbl" data-i18n="pair_input_lbl">连接口令 / 主机地址（支持 riglink:// 或 IP:端口）</div>
+              <input id="connect-input" class="input mono" type="text" data-i18n-placeholder="pair_input_ph" placeholder="粘贴 riglink://pair?... 或输入 [IPv6]:8787 / IP:8787" oninput="onConnectInputChange()" />
+
+              <div class="field-lbl mt-12" data-i18n="pair_code_lbl">6 位配对码（粘贴口令时自动填充）</div>
+              <div class="input-row">
+                <input id="connect-code" class="input mono" type="text" maxlength="6" data-i18n-placeholder="pair_code_ph" placeholder="输入台式机 6 位数字配对码" />
+                <button class="btn-outline btn-sm" id="btn-probe-cert" onclick="probeCertOnly()" data-i18n="btn_probe_cert" data-i18n-title="btn_probe_cert_title" title="先核对证书指纹">核验指纹</button>
+              </div>
+
+              <!-- Collapsible Coord / Relay inline -->
+              <div id="coord-inline" class="coord-mini hidden">
+                <div class="grid-2-tight">
+                  <input id="pair-coord-url" class="input input-sm" type="text" data-i18n-placeholder="coord_url_ph" placeholder="Coord URL（可选）" />
+                  <input id="pair-coord-secret" class="input input-sm" type="password" data-i18n-placeholder="coord_secret_ph" placeholder="Coord Secret" />
+                </div>
+                <div class="input-row mt-6">
+                  <input id="pair-relay-url" class="input input-sm" type="text" data-i18n-placeholder="relay_url_ph" placeholder="自建 Relay URL（可选）" />
+                  <button class="btn-outline btn-xs" onclick="lookupCoordDevices()" data-i18n="btn_fetch_devices">拉取设备</button>
+                </div>
+                <div id="coord-list" class="lan-items mt-6"></div>
+              </div>
+
+              <div id="probe-inline" class="inline-feedback hidden"></div>
+
+              <div class="card-actions mt-14">
+                <button class="btn-primary flex-1" id="btn-connect-pair" onclick="connectAndPair()" data-i18n="btn_connect_pair">一键配对并自检</button>
+                <button class="btn-outline" onclick="switchTab('mcp')" data-i18n="btn_mcp_cfg">MCP 配置</button>
+              </div>
+              <p class="card-foot" data-i18n="pair_card_foot">IPv4 / IPv6 并行竞速 · 配对后锁定叶证书 SHA-256 指纹</p>
+            </div>
+          </div>
+
+          <!-- RIGHT: Local Workstation Host Panel (Tinted Studio Panel) -->
+          <div class="card card-tinted">
+            <div class="card-top">
+              <div class="card-title-row">
+                <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="7" rx="2"/><rect x="2" y="13" width="20" height="7" rx="2"/><circle cx="6" cy="7.5" r="1" fill="currentColor"/><circle cx="6" cy="16.5" r="1" fill="currentColor"/></svg>
+                <h2 data-i18n="host_card_title">本机作为算力主机</h2>
+                <span class="tag tag-muted" id="host-state-tag">未开启</span>
+              </div>
+              <button class="btn-primary btn-xs" id="btn-host-main" onclick="toggleHostQuick()">开启主机</button>
+            </div>
+
+            <div class="card-body">
+              <div class="field-lbl"><span data-i18n="host_code_lbl">一次性配对码</span> <span class="muted-inline" id="host-ttl-txt"></span></div>
+              <div class="otp-row">
+                <div class="otp-cells" id="host-code-display">
+                  <span class="otp-cell muted">-</span><span class="otp-cell muted">-</span><span class="otp-cell muted">-</span>
+                  <span class="otp-gap"></span>
+                  <span class="otp-cell muted">-</span><span class="otp-cell muted">-</span><span class="otp-cell muted">-</span>
+                </div>
+                <div class="row-gap">
+                  <button class="btn-outline btn-xs" id="btn-copy-code" onclick="copyHostCode()" disabled data-i18n="btn_copy">复制</button>
+                  <button class="btn-outline btn-xs" id="btn-rotate-code" onclick="rotatePairingCode()" disabled data-i18n="btn_refresh">刷新</button>
+                </div>
+              </div>
+
+              <div class="field-lbl mt-12" data-i18n="host_fp_lbl">TLS 证书短指纹与监听地址</div>
+              <div class="info-line-box">
+                <span class="mono" id="host-fp-line">开启后自动生成 ECDSA P-256 指纹</span>
+                <button class="icon-btn" id="btn-copy-fw" data-i18n-title="btn_copy_fw_title" title="复制防火墙放行命令" onclick="copyFirewallCmd()">
+                  <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                </button>
+              </div>
+              <div class="ep-preview mono truncate" id="host-ep-line" title="">-</div>
+
+              <div class="card-actions mt-14">
+                <button class="btn-accent flex-1" id="btn-copy-ticket" onclick="copyHostTicket()" disabled>
+                  <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <span data-i18n="btn_copy_ticket">复制一键连接口令</span>
+                </button>
+                <button class="btn-outline" onclick="switchTab('security')" data-i18n="btn_perm_settings">权限</button>
+              </div>
+              <p class="card-foot" data-i18n="host_card_foot">双栈 IPv4/IPv6 自动监听 · 输错 5 次锁定</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Feedback box for pairing / smoke results -->
+        <div id="pair-feedback" class="card compact-card mt-14 hidden"></div>
+      </section>
+
+      <!-- TAB 2: Workstation & GPU -->
+      <section id="tab-workstation" class="page">
+        <header class="page-head">
+          <div>
+            <h1 id="ws-title" data-i18n="ws_title_default">远端工作站</h1>
+            <p class="sub" id="ws-subtitle" data-i18n="ws_subtitle_default">实时显存、硬件与异步任务调度</p>
+          </div>
+          <div class="row-gap">
+            <button class="btn-outline btn-sm" onclick="refreshWorkstation(true)" data-i18n="btn_rescan_envs">重扫环境</button>
+            <button class="btn-primary btn-sm" onclick="refreshWorkstation(false); refreshJobs();" data-i18n="btn_refresh">刷新</button>
+          </div>
+        </header>
+
+        <div id="ws-err" class="strip-err hidden"></div>
+
+        <div class="dual-grid">
+          <!-- GPU Card -->
+          <div class="card compact-card">
+            <div class="card-top">
+              <div class="card-title-row">
+                <h2 id="gpu-name">NVIDIA GPU</h2>
+                <span class="tag tag-green" id="gpu-util">-</span>
+              </div>
+              <span class="mono muted-inline" id="gpu-vram-summary">-</span>
+            </div>
+            <div class="bar-track mt-10"><div class="bar-fill" id="gpu-bar" style="width:0%"></div></div>
+            <div class="bar-caption">
+              <span id="gpu-used-lbl" data-i18n="ws_gpu_used_empty">已用 -</span>
+              <span id="gpu-free-lbl" data-i18n="ws_gpu_free_empty">空闲 -</span>
+            </div>
+            <div id="gpu-procs-box" class="mt-10"></div>
+          </div>
+
+          <!-- Host & Disks Card -->
+          <div class="card compact-card">
+            <div class="card-top">
+              <div class="card-title-row">
+                <h2 data-i18n="ws_hw_title">硬件与存储</h2>
+                <span class="tag tag-sky" id="ws-mode-tag">-</span>
+              </div>
+              <span class="mono muted-inline" id="ws-cpu-ram">-</span>
+            </div>
+            <div class="bar-track mt-10"><div class="bar-fill sky" id="ws-ram-bar" style="width:0%"></div></div>
+            <div id="ws-disks" class="disk-grid mt-10"></div>
+            <details class="mini-details mt-10">
+              <summary id="ws-env-summary">已自动发现工具链与环境 (0)</summary>
+              <div id="ws-envs" class="chip-wrap mt-8"></div>
+            </details>
+          </div>
+        </div>
+
+        <!-- Async Jobs Card -->
+        <div class="card compact-card mt-14">
+          <div class="card-top">
+            <div class="card-title-row">
+              <h2 data-i18n="jobs_title">异步任务队列</h2>
+              <span class="tag tag-muted" id="jobs-count-tag">0</span>
+            </div>
+            <button class="btn-outline btn-xs" onclick="refreshJobs()" data-i18n="btn_refresh_jobs">刷新队列</button>
+          </div>
+
+          <div class="job-bar mt-10">
+            <input id="job-cmd" class="input input-sm mono" type="text" data-i18n-placeholder="job_cmd_ph" placeholder="输入命令，例如 python train.py 或 nvidia-smi" />
+            <input id="job-cwd" class="input input-sm mono" type="text" data-i18n-placeholder="job_cwd_ph" placeholder="工作目录（可选）" />
+            <input id="job-conda" class="input input-sm mono" type="text" list="conda-env-datalist" data-i18n-placeholder="job_conda_ph" placeholder="Conda 环境（可选）" />
+            <datalist id="conda-env-datalist"></datalist>
+            <select id="job-vram-mode" class="input input-sm">
+              <option value="cpu_only" data-i18n="opt_vram_cpu">cpu_only</option>
+              <option value="shared" data-i18n="opt_vram_shared">shared 共享显存</option>
+              <option value="exclusive" data-i18n="opt_vram_exclusive">exclusive 独占 GPU</option>
+            </select>
+            <input id="job-vram-mb" class="input input-sm" type="number" min="0" placeholder="MB" />
+            <button class="btn-primary btn-sm" onclick="submitJob()" data-i18n="btn_submit">提交</button>
+          </div>
+
+          <div id="jobs-list" class="list-stack mt-10">
+            <div class="empty-inline" data-i18n="jobs_empty">暂无任务记录</div>
+          </div>
+        </div>
+
+        <!-- Job Log Inspector -->
+        <div id="log-card" class="card compact-card mt-14 hidden">
+          <div class="card-top">
+            <div class="card-title-row">
+              <h2 id="log-title" data-i18n="log_title">任务日志</h2>
+              <span class="muted-inline mono" id="log-meta"></span>
+            </div>
+            <div class="row-gap">
+              <select id="log-mode" class="input input-xs" onchange="reloadJobLogs()">
+                <option value="tail" data-i18n="opt_log_tail">末尾 tail</option>
+                <option value="head" data-i18n="opt_log_head">开头 head</option>
+                <option value="range" data-i18n="opt_log_range">范围 range</option>
+              </select>
+              <input id="log-offset" class="input input-xs mono" type="number" min="1" value="1" data-i18n-title="log_offset_title" title="起始行" />
+              <input id="log-lines" class="input input-xs mono" type="number" min="1" max="500" value="80" data-i18n-title="log_lines_title" title="行数" />
+              <button class="btn-outline btn-xs" onclick="reloadJobLogs()" data-i18n="btn_refresh">刷新</button>
+              <button class="btn-ghost btn-xs" onclick="closeJobLogs()" data-i18n="btn_close">关闭</button>
+            </div>
+          </div>
+          <pre id="log-pre" class="code-light mt-10"></pre>
+        </div>
+      </section>
+
+      <!-- TAB 3: Dual-Pane File Transfer -->
+      <section id="tab-transfer" class="page tx-page">
+        <div class="tx-panes">
+          <!-- Left: Local Machine -->
+          <div class="tx-pane">
+            <div class="tx-pane-head">
+              <div class="tx-host-title">
+                <span class="tx-name truncate" id="tx-local-name">本机</span>
+                <span class="tag tag-muted" data-i18n="tx_local">本机</span>
+              </div>
+              <button class="btn-primary btn-sm" id="btn-send-upload" onclick="startSelectedTransfer('upload')" disabled>
+                发送 →
+              </button>
+            </div>
+            <div class="tx-box">
+              <div class="tx-toolbar">
+                <button class="icon-btn" data-i18n-title="tx_back" title="后退" onclick="txBack('local')">
+                  <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+                </button>
+                <button class="icon-btn" data-i18n-title="tx_up" title="上级目录" onclick="txUp('local')">
+                  <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                </button>
+                <button class="icon-btn" data-i18n-title="btn_refresh" title="刷新" onclick="txRefresh('local')">
+                  <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
+                </button>
+                <button class="icon-btn" data-i18n-title="tx_mkdir" title="新建文件夹" onclick="txMkdir('local')">
+                  <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6M9 14h6"/></svg>
+                </button>
+                <div class="tx-addr-wrap">
+                  <input id="tx-local-path" class="tx-addr mono" type="text" onkeydown="if(event.key==='Enter') txNavigate('local', this.value)" />
+                  <select id="tx-local-presets" class="tx-preset-select" data-i18n-title="tx_presets_title" title="快捷切换目录" onchange="if(this.value) txNavigate('local', this.value); this.selectedIndex=0;"></select>
+                </div>
+              </div>
+              <div class="tx-table-head">
+                <label class="tx-chk"><input type="checkbox" id="tx-local-all" onchange="txToggleAll('local', this.checked)" /></label>
+                <span class="tx-col-name" data-i18n="tx_col_name">名称</span>
+                <span class="tx-col-date" data-i18n="tx_col_date">修改日期</span>
+                <span class="tx-col-type" data-i18n="tx_col_type">类型</span>
+                <span class="tx-col-size" data-i18n="tx_col_size">大小</span>
+              </div>
+              <div id="tx-local-rows" class="tx-rows">
+                <div class="empty-inline" style="padding:18px;text-align:center" data-i18n="tx_loading_local">正在加载本地目录…</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Remote Workstation -->
+          <div class="tx-pane">
+            <div class="tx-pane-head">
+              <button class="btn-accent btn-sm" id="btn-send-download" onclick="startSelectedTransfer('download')" disabled>
+                ← 发送
+              </button>
+              <div class="tx-host-title">
+                <span class="tag tag-green" data-i18n="tx_remote">远端</span>
+                <span class="tx-name truncate" id="tx-remote-name">未连接</span>
+              </div>
+            </div>
+            <div class="tx-box">
+              <div class="tx-toolbar">
+                <button class="icon-btn" data-i18n-title="tx_back" title="后退" onclick="txBack('remote')">
+                  <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+                </button>
+                <button class="icon-btn" data-i18n-title="tx_up" title="上级目录" onclick="txUp('remote')">
+                  <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                </button>
+                <button class="icon-btn" data-i18n-title="btn_refresh" title="刷新" onclick="txRefresh('remote')">
+                  <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
+                </button>
+                <button class="icon-btn" data-i18n-title="tx_mkdir" title="新建文件夹" onclick="txMkdir('remote')">
+                  <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6M9 14h6"/></svg>
+                </button>
+                <div class="tx-addr-wrap">
+                  <input id="tx-remote-path" class="tx-addr mono" type="text" onkeydown="if(event.key==='Enter') txNavigate('remote', this.value)" />
+                  <select id="tx-remote-presets" class="tx-preset-select" data-i18n-title="tx_presets_title" title="快捷切换目录" onchange="if(this.value) txNavigate('remote', this.value); this.selectedIndex=0;"></select>
+                </div>
+              </div>
+              <div class="tx-table-head">
+                <label class="tx-chk"><input type="checkbox" id="tx-remote-all" onchange="txToggleAll('remote', this.checked)" /></label>
+                <span class="tx-col-name" data-i18n="tx_col_name">名称</span>
+                <span class="tx-col-date" data-i18n="tx_col_date">修改日期</span>
+                <span class="tx-col-type" data-i18n="tx_col_type">类型</span>
+                <span class="tx-col-size" data-i18n="tx_col_size">大小</span>
+              </div>
+              <div id="tx-remote-rows" class="tx-rows">
+                <div class="empty-inline" style="padding:18px;text-align:center" data-i18n="tx_waiting_remote">等待连接远端工作站…</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Transfer Queue -->
+        <div class="tx-queue-card">
+          <div class="tx-queue-head">
+            <div class="row-gap">
+              <strong data-i18n="tx_queue_title">传输列表</strong>
+              <span class="muted-inline" id="tx-queue-summary">已传输 0 个任务</span>
+            </div>
+            <div class="row-gap">
+              <button class="btn-ghost btn-xs" onclick="cancelTransfers('all')" data-i18n="tx_cancel_all">✕ 全部取消</button>
+              <button class="btn-ghost btn-xs" onclick="clearTransfers('')" data-i18n="tx_clear_done">清除完结任务</button>
+            </div>
+          </div>
+          <div class="tx-q-head-row">
+            <span class="tq-name" data-i18n="tx_col_name">名称</span>
+            <span class="tq-state" data-i18n="tx_q_state">状态</span>
+            <span class="tq-size" data-i18n="tx_col_size">大小</span>
+            <span class="tq-path" data-i18n="tx_q_src">发送路径</span>
+            <span class="tq-path" data-i18n="tx_q_dst">接收路径</span>
+            <span class="tq-op" data-i18n="tx_q_op">操作</span>
+          </div>
+          <div id="tx-queue-rows" class="tx-q-rows">
+            <div class="empty-inline" style="padding:14px;text-align:center" data-i18n="tx_queue_empty">勾选左侧或右侧的文件/文件夹，点击「发送」即可双向直传（不经过中转、不占 AI 上下文）</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: Link Check -->
+      <section id="tab-linkcheck" class="page">
+        <header class="page-head">
+          <div>
+            <h1 data-i18n="lc_title">链路检测</h1>
+            <p class="sub" data-i18n="lc_sub">多轮延迟与丢包测试 · TLS 指纹与代理/TUN 冲突排查</p>
+          </div>
+          <div class="row-gap">
+            <button class="btn-outline btn-sm" onclick="runLinkCheck(false)" data-i18n="btn_lc_quick">快速检测</button>
+            <button class="btn-primary btn-sm" onclick="runLinkCheck(true)" data-i18n="btn_lc_smoke">检测 + 冒烟测试</button>
+          </div>
+        </header>
+
+        <div id="lc-result" class="card compact-card">
+          <div class="empty-inline" data-i18n="lc_empty">点击右上角按钮开始检测当前配对链路。</div>
+        </div>
+      </section>
+
+      <!-- TAB 5: Security, Host Config & Software Updates -->
+      <section id="tab-security" class="page">
+        <header class="page-head">
+          <div>
+            <h1 data-i18n="sec_title">安全与权限</h1>
+            <p class="sub" data-i18n="sec_sub">本机主机端配置（config.json）、已授权设备与软件更新</p>
+          </div>
+          <button class="btn-primary btn-sm" onclick="saveHostConfig(true)" data-i18n="btn_save_apply">保存并生效</button>
+        </header>
+
+        <div class="dual-grid">
+          <div class="card compact-card">
+            <div class="card-top"><h2 data-i18n="sec_policy_title">文件边界与执行策略</h2></div>
+            <div class="grid-2-tight mt-8">
+              <div>
+                <div class="field-lbl" data-i18n="sec_access_mode">访问模式</div>
+                <select id="cfg-access-mode" class="input input-sm">
+                  <option value="scoped" data-i18n="opt_mode_scoped">scoped（限定根目录）</option>
+                  <option value="full_host" data-i18n="opt_mode_full">full_host（全盘非系统目录）</option>
+                </select>
+              </div>
+              <div>
+                <div class="field-lbl" data-i18n="sec_default_shell">默认 Shell</div>
+                <select id="cfg-shell" class="input input-sm">
+                  <option value="powershell" data-i18n="opt_shell_ps">PowerShell (UTF-8)</option>
+                  <option value="cmd" data-i18n="opt_shell_cmd">CMD (自动解码)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field-lbl mt-10" data-i18n="sec_roots_lbl">允许访问的根目录（scoped 模式，每行一条，默认为空）</div>
+            <textarea id="cfg-roots" class="input mono" rows="2" data-i18n-placeholder="sec_roots_ph" placeholder="默认为空；请按需填入允许 AI 读写的目录路径（每行一条）"></textarea>
+            <div id="cfg-roots-chips" class="chip-wrap mt-6"></div>
+
+            <div class="grid-3-tight mt-10">
+              <div>
+                <div class="field-lbl" data-i18n="sec_listen">监听地址</div>
+                <input id="cfg-listen" class="input input-sm mono" type="text" />
+              </div>
+              <div>
+                <div class="field-lbl" data-i18n="sec_udp">UDP 发现端口</div>
+                <input id="cfg-udp" class="input input-sm mono" type="number" min="0" max="65535" />
+              </div>
+              <div>
+                <div class="field-lbl" data-i18n="sec_vram">预留显存 MB</div>
+                <input id="cfg-vram" class="input input-sm mono" type="number" min="64" />
+              </div>
+            </div>
+
+            <div class="check-row mt-10">
+              <label class="chk"><input id="cfg-enable-shell" type="checkbox" /> <span data-i18n="sec_enable_shell">启用远程 Shell</span></label>
+              <label class="chk"><input id="cfg-p2p" type="checkbox" /> <span data-i18n="sec_enable_p2p">启用 P2P 打洞</span></label>
+            </div>
+
+            <details class="mini-details mt-10">
+              <summary data-i18n="sec_coord_summary">跨网私有 Coord / 自建盲转发 Relay（可选）</summary>
+              <div class="grid-2-tight mt-8">
+                <input id="cfg-coord-url" class="input input-sm" type="text" placeholder="Coord URL" />
+                <input id="cfg-coord-secret" class="input input-sm" type="password" placeholder="Coord Secret" />
+              </div>
+              <input id="cfg-relay-url" class="input input-sm mt-6" type="text" data-i18n-placeholder="sec_relay_ph" placeholder="自建 Relay URL（绝无公共中继）" />
+            </details>
+
+            <p class="card-foot mt-10" data-i18n="sec_shell_hint">提示：Shell 命令受当前 Windows 账户权限约束，如需严格隔离个人文件请用独立标准账户运行。</p>
+          </div>
+
+          <div class="stack-gap">
+            <div class="card compact-card">
+              <div class="card-top">
+                <h2 data-i18n="sec_devices_title">已配对设备（devices.json）</h2>
+                <span class="tag tag-muted" id="sec-dev-count">0</span>
+              </div>
+              <div id="sec-devices-list" class="list-stack mt-8">
+                <div class="empty-inline" data-i18n="sec_devices_empty">暂无已授权客户端</div>
+              </div>
+            </div>
+
+            <!-- Software Updates & Preferences -->
+            <div class="card compact-card" id="sec-updates-card">
+              <div class="card-top">
+                <div class="card-title-row">
+                  <h2 data-i18n="upd_card_title">软件更新与偏好</h2>
+                  <span class="tag tag-sky" id="upd-install-kind">绿色便携版</span>
+                </div>
+                <span class="mono muted-inline" id="upd-cur-ver">v0.1.0</span>
+              </div>
+              <div class="upd-status-txt mt-8" id="upd-status-txt"></div>
+              <div class="bar-track mt-8 hidden" id="upd-progress-wrap"><div class="bar-fill" id="upd-progress-bar" style="width:0%"></div></div>
+              <div class="row-gap mt-10" style="flex-wrap:wrap">
+                <button class="btn-outline btn-xs" id="btn-upd-check" onclick="checkForUpdates(false)" data-i18n="btn_check_update">检查更新</button>
+                <button class="btn-accent btn-xs hidden" id="btn-upd-apply" onclick="applyUpdate()" data-i18n="btn_download_update">下载并更新</button>
+                <button class="btn-primary btn-xs hidden" id="btn-upd-relaunch" onclick="relaunchApp()" data-i18n="btn_relaunch">立即重启生效</button>
+                <a class="upd-link hidden" id="upd-notes-link" target="_blank" rel="noopener" data-i18n="btn_release_notes">更新说明</a>
+              </div>
+              <div class="check-row mt-10">
+                <label class="chk"><input id="pref-auto-update" type="checkbox" onchange="saveAutoUpdatePref(this.checked)" /> <span data-i18n="upd_auto_check">启动时自动检查 GitHub Releases 更新</span></label>
+              </div>
+            </div>
+
+            <div class="card compact-card">
+              <div class="card-top">
+                <h2 data-i18n="sec_logs_title">运行日志</h2>
+                <button class="btn-outline btn-xs" onclick="copyFirewallCmd()" data-i18n="btn_copy_fw">复制防火墙命令</button>
+              </div>
+              <pre id="sec-host-logs" class="code-light compact-pre mt-8">主机未开启</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: MCP Setup -->
+      <section id="tab-mcp" class="page">
+        <header class="page-head">
+          <div>
+            <h1 data-i18n="mcp_title">MCP 接入</h1>
+            <p class="sub" data-i18n="mcp_sub">粘贴进 Antigravity / Cursor / Claude Desktop 即可直接操控台式机</p>
+          </div>
+          <button class="btn-primary btn-sm" onclick="copyElement('mcp-json', t('toast_copied_mcp'))" data-i18n="btn_copy_mcp">一键复制 JSON</button>
+        </header>
+
+        <div class="card compact-card">
+          <div class="card-top">
+            <div class="card-title-row">
+              <h2 data-i18n="mcp_snippet_title">mcpServers 配置片段</h2>
+              <span class="tag tag-muted" id="mcp-status-tag">-</span>
+            </div>
+            <span class="mono muted-inline truncate" id="mcp-exe-path" style="max-width:460px"></span>
+          </div>
+          <pre id="mcp-json" class="code-light mt-10"></pre>
+        </div>
+
+        <div class="card compact-card mt-14">
+          <div class="card-top"><h2 data-i18n="mcp_tools_title">13 个可用 MCP 工具</h2></div>
+          <div class="tool-pills mt-8">
+            <div class="tool-pill"><b>host_info</b><span data-i18n="tool_host_info">硬件 · 显存 · 环境</span></div>
+            <div class="tool-pill"><b>fs_list</b><span data-i18n="tool_fs_list">过滤噪音列目录</span></div>
+            <div class="tool-pill"><b>fs_read</b><span data-i18n="tool_fs_read">带行号读文本</span></div>
+            <div class="tool-pill"><b>fs_write</b><span data-i18n="tool_fs_write">原子写 · 自动备份</span></div>
+            <div class="tool-pill"><b>fs_edit</b><span data-i18n="tool_fs_edit">精确替换 · 保留BOM</span></div>
+            <div class="tool-pill"><b>fs_search</b><span data-i18n="tool_fs_search">过滤权重极速搜</span></div>
+            <div class="tool-pill"><b>fs_manage</b><span data-i18n="tool_fs_manage">增删移复文件</span></div>
+            <div class="tool-pill"><b>fs_transfer</b><span data-i18n="tool_fs_transfer">跨机流式直传文件</span></div>
+            <div class="tool-pill"><b>exec_cmd</b><span data-i18n="tool_exec_cmd">短命令 · conda_env</span></div>
+            <div class="tool-pill"><b>job_start</b><span data-i18n="tool_job_start">显存锁异步 · wait_s</span></div>
+            <div class="tool-pill"><b>job_status</b><span data-i18n="tool_job_status">状态与等待归因</span></div>
+            <div class="tool-pill"><b>job_logs</b><span data-i18n="tool_job_logs">tail/head/range 翻看</span></div>
+            <div class="tool-pill"><b>job_kill</b><span data-i18n="tool_job_kill">强杀进程树查显存</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Micro Footer Status Bar -->
+      <footer class="statusbar">
+        <div class="status-left">
+          <span class="dot" id="footer-dot"></span>
+          <span id="footer-text" data-i18n="footer_ready">就绪</span>
+        </div>
+        <div class="status-right">
+          <span class="mono muted-inline" id="footer-ips"></span>
+          <button class="btn-ghost btn-xs" onclick="copyQuickDiag()" data-i18n="btn_copy_diag">复制诊断信息</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+  <script src="/static/i18n.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

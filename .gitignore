@@ -1,0 +1,32 @@
+# RigLink runtime & sensitive local state (NEVER commit to Git!)
+peer.json
+config.json
+identity.pem
+devices.json
+ui-prefs.json
+.riglink-installed
+.riglink-update.*
+.riglink-setup-update.exe
+jobs/
+.webview2/
+.riglink_bak/
+
+# Compiled binaries & build outputs
+*.exe
+*.dll
+*.so
+*.dylib
+*.out
+dist/
+bin/
+SHA256SUMS.txt
+
+# OS, IDE & temporary artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+*.bak
+.vscode/
+.idea/

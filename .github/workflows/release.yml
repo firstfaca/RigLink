@@ -1,0 +1,68 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag (e.g. v0.1.0)"
+        required: false
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  package-windows:
+    name: Build Windows Installer, Portable & Coord
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+          cache: true
+
+      - name: Build, test, package installer + portable & generate release-manifest.json
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (-not ($tag -like "v*")) {
+            $tag = "${{ github.event.inputs.version }}"
+            if (-not $tag) { $tag = "v0.1.0" }
+          }
+          .\scripts\build.ps1 -Version $tag -Repo "${{ github.repository }}" -RequireInstaller
+          Get-Content dist/SHA256SUMS.txt
+          Get-Content dist/release-manifest.json
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: riglink-windows-x64
+          path: |
+            dist/RigLink-*-setup.exe
+            dist/RigLink-*-portable.exe
+            dist/riglink-coord-windows-amd64.exe
+            dist/riglink-coord-linux-amd64
+            dist/release-manifest.json
+            dist/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/RigLink-*-setup.exe
+            dist/RigLink-*-portable.exe
+            dist/riglink-coord-windows-amd64.exe
+            dist/riglink-coord-linux-amd64
+            dist/release-manifest.json
+            dist/SHA256SUMS.txt
