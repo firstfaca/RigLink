@@ -2,6 +2,14 @@
 
 All notable changes to RigLink will be documented in this file.
 
+## [v0.2.2] - 2026-12-26
+
+### Fixed
+- **Zero-Popup Installer Upgrades While MCP or Tray Is Active**:
+  - Handled `WM_QUERYENDSESSION` / `WM_ENDSESSION` in the Windows desktop window ([window_windows.go](internal/desktop/window_windows.go)) so installers and OS shutdown cleanly remove the system tray icon and exit without getting intercepted by minimize-to-tray.
+  - Updated the Inno Setup installer ([riglink.iss](packaging/windows/riglink.iss)) and updater launch arguments ([updater.go](internal/updater/updater.go)) to disable Windows Restart Manager popups (`CloseApplications=no`), gracefully close open RigLink GUI windows, and atomically rename any still-locked `riglink.exe` (such as an active AI IDE `riglink.exe mcp` child process) to `riglink.old*.exe` before writing the new binary, then automatically relaunch RigLink after silent updates.
+  - Startup cleanup now removes all leftover `riglink.old*.exe` files once old MCP sessions exit.
+
 ## [v0.2.1] - 2026-12-26
 
 ### Fixed

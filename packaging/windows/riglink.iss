@@ -4,7 +4,7 @@
 ; removed during upgrades or uninstallation.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.2"
 #endif
 #ifndef PortableExe
   #define PortableExe "..\..\dist\RigLink-" + AppVersion + "-portable.exe"
@@ -37,8 +37,10 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-CloseApplications=yes
-RestartApplications=yes
+; Disable Restart Manager popups because headless `riglink.exe mcp` child
+; processes cannot answer WM_CLOSE. Instead, [Code] gracefully exits any open
+; RigLink UI window and atomically renames any still-locked riglink.exe aside.
+CloseApplications=no
 DisableProgramGroupPage=yes
 
 [Languages]
@@ -58,17 +60,63 @@ Name: "{group}\Uninstall RigLink"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\RigLink"; Filename: "{app}\riglink.exe"; IconFilename: "{app}\riglink.ico"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "RigLink"; ValueData: """{app}\riglink.exe"""; Flags: uninsdeletevalue; Tasks: startup
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "RigLink"; ValueData: """{app}\riglink.exe"" ui --tray --autostart-host"; Flags: uninsdeletevalue; Tasks: startup
 
 [Run]
 Filename: "{app}\riglink.exe"; Description: "{cm:LaunchProgram,RigLink}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\riglink.exe"; Flags: nowait postinstall skipifnotsilent
 
 [Code]
+procedure CloseRigLinkWindowGracefully();
+var
+  Wnd: HWND;
+  Retries: Integer;
+begin
+  Wnd := FindWindowByWindowName('RigLink');
+  if Wnd <> 0 then
+  begin
+    // Send WM_ENDSESSION (wParam=1) so RigLink removes its tray icon and exits cleanly.
+    PostMessage(Wnd, $0016, 1, 0);
+    for Retries := 1 to 15 do
+    begin
+      Sleep(100);
+      if FindWindowByWindowName('RigLink') = 0 then
+        Break;
+    end;
+  end;
+end;
+
+procedure StageExistingExeAside();
+var
+  ExePath, OldPath, Stamp: String;
+begin
+  ExePath := ExpandConstant('{app}\riglink.exe');
+  if not FileExists(ExePath) then
+    Exit;
+
+  // Windows allows renaming a running .exe even while `riglink.exe mcp` is
+  // actively serving an AI IDE, avoiding any file-in-use or Restart Manager error.
+  OldPath := ExpandConstant('{app}\riglink.old.exe');
+  if FileExists(OldPath) then
+    DeleteFile(OldPath);
+  if not RenameFile(ExePath, OldPath) then
+  begin
+    Stamp := GetDateTimeString('yyyymmddhhnnss', '', '');
+    OldPath := ExpandConstant('{app}\riglink.old.') + Stamp + '.exe';
+    RenameFile(ExePath, OldPath);
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   MarkerPath: String;
 begin
-  if CurStep = ssPostInstall then
+  if CurStep = ssInstall then
+  begin
+    CloseRigLinkWindowGracefully();
+    StageExistingExeAside();
+  end
+  else if CurStep = ssPostInstall then
   begin
     // Marker file tells RigLink's built-in updater to fetch setup.exe upgrades
     // instead of portable.exe in-place swaps.
@@ -79,10 +127,14 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usPostUninstall then
+  if CurUninstallStep = usUninstall then
+  begin
+    CloseRigLinkWindowGracefully();
+  end
+  else if CurUninstallStep = usPostUninstall then
   begin
     DeleteFile(ExpandConstant('{app}\.riglink-installed'));
-    // Intentionally keep config.json, peer.json, identity.pem, devices.json,
-    // ui-prefs.json, and jobs/ untouched so user credentials and data are safe.
+    // Intentionally keep config.json, peer.json, peers.json, identity.pem,
+    // devices.json, audit.jsonl, ui-prefs.json, and jobs/ untouched.
   end;
 end;

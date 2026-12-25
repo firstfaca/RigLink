@@ -43,8 +43,10 @@ const (
 	dpiAwarenessPerMonitorV2 = ^uintptr(3) // (DPI_AWARENESS_CONTEXT)-4
 	gwlpWndProc              = ^uintptr(3) // -4
 
-	wmClose         = 0x0010
-	wmDestroy       = 0x0002
+	wmClose           = 0x0010
+	wmQueryEndSession = 0x0011
+	wmEndSession      = 0x0016
+	wmDestroy         = 0x0002
 	wmCommand       = 0x0111
 	wmSetIcon       = 0x0080
 	wmDpiChanged    = 0x02E0
@@ -407,6 +409,17 @@ func trayWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	}
 
 	switch msg {
+	case wmQueryEndSession:
+		return 1
+
+	case wmEndSession:
+		if wp != 0 {
+			tc.forceExit = true
+			tc.removeTray()
+			_, _, _ = procDestroyWindow.Call(hwnd)
+		}
+		return 0
+
 	case wmClose:
 		// Honor user's Settings -> Close Window Behavior ("tray" vs "exit").
 		if !tc.forceExit {

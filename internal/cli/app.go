@@ -30,7 +30,11 @@ func Run(args []string) int {
 		return 1
 	}
 	// Best-effort cleanup of any leftover update artifacts from a previous upgrade.
-	_ = os.Remove(filepath.Join(layout.BaseDir, "riglink.old.exe"))
+	if olds, globErr := filepath.Glob(filepath.Join(layout.BaseDir, "riglink.old*.exe")); globErr == nil {
+		for _, oldPath := range olds {
+			_ = os.Remove(oldPath)
+		}
+	}
 	_ = os.Remove(filepath.Join(layout.BaseDir, ".riglink-setup-update.exe"))
 
 	// Default double-click launch: open standalone native desktop window silently (zero console).

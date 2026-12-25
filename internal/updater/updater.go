@@ -324,7 +324,7 @@ func (u *Updater) Apply(
 		if launcher == nil {
 			launcher = defaultLaunchDetached
 		}
-		if err := launcher(setupPath, "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"); err != nil {
+		if err := launcher(setupPath, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"); err != nil {
 			return ApplyResult{}, fmt.Errorf("launch installer: %w", err)
 		}
 		return ApplyResult{
@@ -340,8 +340,12 @@ func (u *Updater) Apply(
 	}
 
 	// Portable atomic self-replacement: Windows permits renaming a running .exe.
+	// If riglink.old.exe is still locked by an older MCP session, fall back to a
+	// timestamped .old name so upgrades never fail due to an active MCP server.
 	backupPath := filepath.Join(filepath.Dir(exePath), "riglink.old.exe")
-	_ = os.Remove(backupPath)
+	if err := os.Remove(backupPath); err != nil && !os.IsNotExist(err) {
+		backupPath = filepath.Join(filepath.Dir(exePath), fmt.Sprintf("riglink.old.%d.exe", time.Now().Unix()))
+	}
 	if _, err := os.Stat(exePath); err == nil {
 		if err := os.Rename(exePath, backupPath); err != nil {
 			return ApplyResult{}, fmt.Errorf("prepare in-place swap (rename current exe): %w", err)
