@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -197,11 +198,15 @@ func (s *Server) SetUpdater(u *updater.Updater) {
 func (s *Server) handlePrefs(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, http.StatusOK, config.LoadUIPrefs(s.layout.PrefsFile()))
+		prefs := config.LoadUIPrefs(s.layout.PrefsFile())
+		writeJSON(w, http.StatusOK, prefs)
 	case http.MethodPost:
 		var req struct {
 			Language         *string `json:"language"`
 			AutoCheckUpdates *bool   `json:"auto_check_updates"`
+			CloseAction      *string `json:"close_action"`
+			AutoStartHost    *bool   `json:"autostart_host"`
+			TransferConflict *string `json:"transfer_conflict"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
@@ -213,6 +218,25 @@ func (s *Server) handlePrefs(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.AutoCheckUpdates != nil {
 			prefs.AutoCheckUpdates = *req.AutoCheckUpdates
+		}
+		if req.CloseAction != nil {
+			prefs.CloseAction = config.NormalizeCloseAction(*req.CloseAction)
+		}
+		if req.TransferConflict != nil {
+			prefs.TransferConflict = config.NormalizeConflictPolicy(*req.TransferConflict)
+		}
+		if req.AutoStartHost != nil {
+			// Only modify HKCU Run registry when running from a real executable file on disk
+			// (avoids mutating host registry during unit tests with dummy exePath).
+			if filepath.IsAbs(s.exePath) {
+				if _, statErr := os.Stat(s.exePath); statErr == nil {
+					if err := SetAutoStartHost(s.exePath, *req.AutoStartHost); err != nil {
+						writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+						return
+					}
+				}
+			}
+			prefs.AutoStartHost = *req.AutoStartHost
 		}
 		if err := config.SaveUIPrefs(s.layout.PrefsFile(), prefs); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

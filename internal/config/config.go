@@ -186,6 +186,7 @@ type PairedDevice struct {
 	DeviceName  string    `json:"device_name"`
 	TokenSHA256 string    `json:"token_sha256"`
 	PairedAt    time.Time `json:"paired_at"`
+	Suspended   bool      `json:"suspended,omitempty"`
 }
 
 // DevicesFile is the root structure of devices.json.

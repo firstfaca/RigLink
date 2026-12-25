@@ -14,11 +14,13 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"riglink/internal/audit"
 	"riglink/internal/client"
 	"riglink/internal/config"
 	"riglink/internal/discovery"
@@ -88,6 +90,26 @@ func (s *Server) IsHostRunning() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hostRuntime != nil
+}
+
+// CurrentPrefs reads the current portable UI preferences (close action, language, etc.).
+func (s *Server) CurrentPrefs() config.UIPrefs {
+	return config.LoadUIPrefs(s.layout.PrefsFile())
+}
+
+// StartHostBackground starts the in-process HostRuntime immediately (used by --autostart-host).
+func (s *Server) StartHostBackground() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hostRuntime != nil {
+		return nil
+	}
+	rt, err := server.StartRuntime(s.layout, nil)
+	if err != nil {
+		return err
+	}
+	s.hostRuntime = rt
+	return nil
 }
 
 // StartBackground binds strictly on 127.0.0.1 (preferredPort or ephemeral :0) and
@@ -197,15 +219,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/ui/api/update/apply", s.requireUIAuth(s.handleUpdateApply))
 	mux.HandleFunc("/ui/api/update/relaunch", s.requireUIAuth(s.handleUpdateRelaunch))
 
-	// Controller pairing & discovery
+	// Controller pairing, discovery & saved workstation book
 	mux.HandleFunc("/ui/api/discover", s.requireUIAuth(s.handleDiscover))
 	mux.HandleFunc("/ui/api/coord/devices", s.requireUIAuth(s.handleCoordDevices))
 	mux.HandleFunc("/ui/api/probe", s.requireUIAuth(s.handleProbe))
 	mux.HandleFunc("/ui/api/pair", s.requireUIAuth(s.handlePair))
 	mux.HandleFunc("/ui/api/peer", s.requireUIAuth(s.handlePeer))
+	mux.HandleFunc("/ui/api/peers", s.requireUIAuth(s.handlePeersList))
+	mux.HandleFunc("/ui/api/peers/activate", s.requireUIAuth(s.handlePeersActivate))
+	mux.HandleFunc("/ui/api/peers/rename", s.requireUIAuth(s.handlePeersRename))
+	mux.HandleFunc("/ui/api/peers/remove", s.requireUIAuth(s.handlePeersRemove))
+	mux.HandleFunc("/ui/api/peers/probe-all", s.requireUIAuth(s.handlePeersProbeAll))
 
-	// Link diagnostics & smoke check
+	// Link diagnostics, smoke check & bidirectional in-memory speedtest
 	mux.HandleFunc("/ui/api/link-check", s.requireUIAuth(s.handleLinkCheck))
+	mux.HandleFunc("/ui/api/link-speedtest", s.requireUIAuth(s.handleLinkSpeedTest))
 
 	// Remote workstation & GPU jobs
 	mux.HandleFunc("/ui/api/remote/host-info", s.requireUIAuth(s.handleRemoteHostInfo))
@@ -215,25 +243,34 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/ui/api/remote/jobs/kill", s.requireUIAuth(s.handleRemoteJobKill))
 	mux.HandleFunc("/ui/api/remote/exec", s.requireUIAuth(s.handleRemoteExec))
 
-	// Dual-pane local/remote file browser & streaming transfer queue
+	// Dual-pane local/remote file browser & resumable streaming transfer queue
 	mux.HandleFunc("/ui/api/local/roots", s.requireUIAuth(s.handleLocalRoots))
 	mux.HandleFunc("/ui/api/local/list", s.requireUIAuth(s.handleLocalList))
 	mux.HandleFunc("/ui/api/local/mkdir", s.requireUIAuth(s.handleLocalMkdir))
+	mux.HandleFunc("/ui/api/local/delete", s.requireUIAuth(s.handleLocalDelete))
+	mux.HandleFunc("/ui/api/local/rename", s.requireUIAuth(s.handleLocalRename))
+	mux.HandleFunc("/ui/api/local/reveal", s.requireUIAuth(s.handleLocalReveal))
 	mux.HandleFunc("/ui/api/remote/fs/roots", s.requireUIAuth(s.handleRemoteFSRoots))
 	mux.HandleFunc("/ui/api/remote/fs/list", s.requireUIAuth(s.handleRemoteFSList))
 	mux.HandleFunc("/ui/api/remote/fs/mkdir", s.requireUIAuth(s.handleRemoteFSMkdir))
+	mux.HandleFunc("/ui/api/remote/fs/delete", s.requireUIAuth(s.handleRemoteFSDelete))
+	mux.HandleFunc("/ui/api/remote/fs/rename", s.requireUIAuth(s.handleRemoteFSRename))
 	mux.HandleFunc("/ui/api/transfers", s.requireUIAuth(s.handleTransfers))
 	mux.HandleFunc("/ui/api/transfers/start", s.requireUIAuth(s.handleTransfersStart))
+	mux.HandleFunc("/ui/api/transfers/pause", s.requireUIAuth(s.handleTransfersPause))
+	mux.HandleFunc("/ui/api/transfers/resume", s.requireUIAuth(s.handleTransfersResume))
 	mux.HandleFunc("/ui/api/transfers/cancel", s.requireUIAuth(s.handleTransfersCancel))
 	mux.HandleFunc("/ui/api/transfers/clear", s.requireUIAuth(s.handleTransfersClear))
 
-	// Local Host Mode (serve) management
+	// Local Host Mode (serve), device suspend & audit logs
 	mux.HandleFunc("/ui/api/host/state", s.requireUIAuth(s.handleHostState))
 	mux.HandleFunc("/ui/api/host/start", s.requireUIAuth(s.handleHostStart))
 	mux.HandleFunc("/ui/api/host/stop", s.requireUIAuth(s.handleHostStop))
 	mux.HandleFunc("/ui/api/host/rotate-code", s.requireUIAuth(s.handleHostRotateCode))
 	mux.HandleFunc("/ui/api/host/config", s.requireUIAuth(s.handleHostConfig))
 	mux.HandleFunc("/ui/api/host/devices/revoke", s.requireUIAuth(s.handleHostRevokeDevice))
+	mux.HandleFunc("/ui/api/host/devices/suspend", s.requireUIAuth(s.handleHostSuspendDevice))
+	mux.HandleFunc("/ui/api/host/audit", s.requireUIAuth(s.handleHostAudit))
 
 	return mux
 }
@@ -295,19 +332,22 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	localIPs = append(localIPs, LocalGlobalIPv6()...)
 	netWarnings := transport.DetectNetworkInterference("", 0, "", "")
 
-	peer, peerErr := config.LoadPeerConfig(s.layout.PeerFile())
+	book, _ := config.LoadPeersBook(s.layout.PeersFile(), s.layout.PeerFile())
 	var peerSummary map[string]any
-	if peerErr == nil {
+	if active, ok := book.Active(); ok {
 		peerSummary = map[string]any{
 			"paired":      true,
-			"device_id":   peer.DeviceID,
-			"host_name":   peer.HostName,
-			"endpoints":   peer.Endpoints,
-			"coord_url":   peer.CoordURL,
-			"relay_url":   peer.RelayURL,
-			"cert_short":  security.ShortFingerprint(peer.CertSHA256),
-			"cert_sha256": peer.CertSHA256,
-			"paired_at":   peer.PairedAt,
+			"id":          active.ID,
+			"alias":       active.Alias,
+			"display":     active.DisplayName(),
+			"device_id":   active.DeviceID,
+			"host_name":   active.HostName,
+			"endpoints":   active.Endpoints,
+			"coord_url":   active.CoordURL,
+			"relay_url":   active.RelayURL,
+			"cert_short":  security.ShortFingerprint(active.CertSHA256),
+			"cert_sha256": active.CertSHA256,
+			"paired_at":   active.PairedAt,
 		}
 	} else {
 		peerSummary = map[string]any{"paired": false}
@@ -329,18 +369,21 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 	prefs := config.LoadUIPrefs(s.layout.PrefsFile())
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":        version.Version,
-		"install_kind":   updater.DetectInstallKind(s.layout.BaseDir),
-		"releases_url":   version.ReleasesURL(),
-		"prefs":          prefs,
-		"local_hostname": hostName,
-		"base_dir":       s.layout.BaseDir,
-		"exe_path":       s.exePath,
-		"local_ips":      localIPs,
-		"net_warnings":   netWarnings,
-		"peer":           peerSummary,
-		"host_running":   hostRunning,
-		"mcp_json":       string(mcpJSONBytes),
+		"version":             version.Version,
+		"install_kind":        updater.DetectInstallKind(s.layout.BaseDir),
+		"releases_url":        version.ReleasesURL(),
+		"prefs":               prefs,
+		"autostart_supported": runtime.GOOS == "windows",
+		"local_hostname":      hostName,
+		"base_dir":            s.layout.BaseDir,
+		"exe_path":            s.exePath,
+		"local_ips":           localIPs,
+		"net_warnings":        netWarnings,
+		"peer":                peerSummary,
+		"peers":               publicPeerList(book),
+		"active_peer_id":      book.ActiveID,
+		"host_running":        hostRunning,
+		"mcp_json":            string(mcpJSONBytes),
 	})
 }
 
@@ -607,7 +650,9 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		Token:            pairResp.Token,
 		PairedAt:         time.Now().UTC(),
 	}
-	if err := config.SavePeerConfig(s.layout.PeerFile(), peerCfg); err != nil {
+	book, _ := config.LoadPeersBook(s.layout.PeersFile(), s.layout.PeerFile())
+	book.UpsertPeer(peerCfg, "")
+	if err := config.SavePeersBook(s.layout.PeersFile(), s.layout.PeerFile(), book); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
@@ -643,29 +688,224 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handlePeer(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodDelete:
-		_ = os.Remove(s.layout.PeerFile())
+		book, _ := config.LoadPeersBook(s.layout.PeersFile(), s.layout.PeerFile())
+		if book.ActiveID != "" {
+			_ = book.Remove(book.ActiveID)
+			_ = config.SavePeersBook(s.layout.PeersFile(), s.layout.PeerFile(), book)
+		} else {
+			_ = os.Remove(s.layout.PeerFile())
+		}
 		s.invalidateCachedClient()
-		writeJSON(w, http.StatusOK, map[string]any{"unpaired": true})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"unpaired":       true,
+			"peers":          publicPeerList(book),
+			"active_peer_id": book.ActiveID,
+		})
 	case http.MethodGet:
-		peer, err := config.LoadPeerConfig(s.layout.PeerFile())
-		if err != nil {
+		book, _ := config.LoadPeersBook(s.layout.PeersFile(), s.layout.PeerFile())
+		active, ok := book.Active()
+		if !ok {
 			writeJSON(w, http.StatusOK, map[string]any{"paired": false})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"paired":      true,
-			"device_id":   peer.DeviceID,
-			"host_name":   peer.HostName,
-			"endpoints":   peer.Endpoints,
-			"coord_url":   peer.CoordURL,
-			"relay_url":   peer.RelayURL,
-			"cert_short":  security.ShortFingerprint(peer.CertSHA256),
-			"cert_sha256": peer.CertSHA256,
-			"paired_at":   peer.PairedAt,
+			"id":          active.ID,
+			"alias":       active.Alias,
+			"display":     active.DisplayName(),
+			"device_id":   active.DeviceID,
+			"host_name":   active.HostName,
+			"endpoints":   active.Endpoints,
+			"coord_url":   active.CoordURL,
+			"relay_url":   active.RelayURL,
+			"cert_short":  security.ShortFingerprint(active.CertSHA256),
+			"cert_sha256": active.CertSHA256,
+			"paired_at":   active.PairedAt,
 		})
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET or DELETE required"})
 	}
+}
+
+func publicPeerList(book config.PeersBook) []map[string]any {
+	out := make([]map[string]any, 0, len(book.Peers))
+	for _, p := range book.Peers {
+		out = append(out, map[string]any{
+			"id":          p.ID,
+			"alias":       p.Alias,
+			"display":     p.DisplayName(),
+			"device_id":   p.DeviceID,
+			"host_name":   p.HostName,
+			"endpoints":   p.Endpoints,
+			"coord_url":   p.CoordURL,
+			"relay_url":   p.RelayURL,
+			"cert_short":  security.ShortFingerprint(p.CertSHA256),
+			"paired_at":   p.PairedAt,
+			"last_seen":   p.LastSeenAt,
+			"active":      p.ID == book.ActiveID,
+		})
+	}
+	return out
+}
+
+func (s *Server) handlePeersList(w http.ResponseWriter, r *http.Request) {
+	book, err := config.LoadPeersBook(s.layout.PeersFile(), s.layout.PeerFile())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_peer_id": book.ActiveID,
+		"peers":          publicPeerList(book),
+	})
+}
+
+func (s *Server) handlePeersActivate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	book, err := config.LoadPeersBook(s.layout.PeersFile(), s.layout.PeerFile())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if _, err := book.SetActive(req.ID); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := config.SavePeersBook(s.layout.PeersFile(), s.layout.PeerFile(), book); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.invalidateCachedClient()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_peer_id": book.ActiveID,
+		"peers":          publicPeerList(book),
+	})
+}
+
+func (s *Server) handlePeersRename(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var req struct {
+		ID    string `json:"id"`
+		Alias string `json:"alias"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	book, err := config.LoadPeersBook(s.layout.PeersFile(), s.layout.PeerFile())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if _, err := book.Rename(req.ID, req.Alias); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := config.SavePeersBook(s.layout.PeersFile(), s.layout.PeerFile(), book); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_peer_id": book.ActiveID,
+		"peers":          publicPeerList(book),
+	})
+}
+
+func (s *Server) handlePeersRemove(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	book, err := config.LoadPeersBook(s.layout.PeersFile(), s.layout.PeerFile())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := book.Remove(req.ID); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := config.SavePeersBook(s.layout.PeersFile(), s.layout.PeerFile(), book); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.invalidateCachedClient()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_peer_id": book.ActiveID,
+		"peers":          publicPeerList(book),
+	})
+}
+
+func (s *Server) handlePeersProbeAll(w http.ResponseWriter, r *http.Request) {
+	book, _ := config.LoadPeersBook(s.layout.PeersFile(), s.layout.PeerFile())
+	type statusItem struct {
+		ID       string  `json:"id"`
+		Online   bool    `json:"online"`
+		RTTMS    float64 `json:"rtt_ms,omitempty"`
+		Endpoint string  `json:"endpoint,omitempty"`
+	}
+	out := make([]statusItem, len(book.Peers))
+	ctx, cancel := context.WithTimeout(r.Context(), 3500*time.Millisecond)
+	defer cancel()
+	var wg sync.WaitGroup
+	for i, p := range book.Peers {
+		wg.Add(1)
+		go func(idx int, entry config.PeerEntry) {
+			defer wg.Done()
+			conn := transport.NewConnector(entry.ToPeerConfig())
+			conn.ProbeWait = 1200 * time.Millisecond
+			rt, err := conn.Resolve(ctx, 1)
+			item := statusItem{ID: entry.ID}
+			if err == nil {
+				item.Online = true
+				item.RTTMS = rt.AvgRTTMS
+				item.Endpoint = rt.Endpoint
+			}
+			out[idx] = item
+		}(i, p)
+	}
+	wg.Wait()
+	writeJSON(w, http.StatusOK, map[string]any{"statuses": out})
+}
+
+func (s *Server) handleLinkSpeedTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	cli, err := s.getRemoteClient()
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	res, err := cli.SpeedTest(ctx)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleLinkCheck(w http.ResponseWriter, r *http.Request) {
@@ -751,6 +991,13 @@ func (s *Server) getRemoteClient() (*client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	peerID := peer.DeviceID
+	cli.SetOnEndpointsUpdated(func(endpoints []string) {
+		book, bErr := config.LoadPeersBook(s.layout.PeersFile(), s.layout.PeerFile())
+		if bErr == nil && book.UpdateEndpoints(peerID, endpoints) {
+			_ = config.SavePeersBook(s.layout.PeersFile(), s.layout.PeerFile(), book)
+		}
+	})
 	s.cachedCli = cli
 	s.cachedPeer = sig
 	return cli, nil
@@ -1102,6 +1349,85 @@ func (s *Server) handleHostRevokeDevice(w http.ResponseWriter, r *http.Request) 
 	s.handleHostState(w, r)
 }
 
+func (s *Server) handleHostSuspendDevice(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var req struct {
+		ClientID  string `json:"client_id"`
+		Suspended bool   `json:"suspended"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	s.mu.Lock()
+	rt := s.hostRuntime
+	s.mu.Unlock()
+
+	if rt != nil {
+		if err := rt.Host.Tokens.SetSuspended(req.ClientID, req.Suspended); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if rt.Host.Audit != nil {
+			act := "device_resumed"
+			if req.Suspended {
+				act = "device_suspended"
+			}
+			rt.Host.Audit.Record(audit.Entry{
+				ClientID: req.ClientID,
+				Action:   act,
+				Target:   req.ClientID,
+				OK:       true,
+				Detail:   "updated by host operator",
+			})
+		}
+	} else {
+		store, err := security.NewTokenStore(s.layout.DevicesFile())
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := store.SetSuspended(req.ClientID, req.Suspended); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+	}
+	s.handleHostState(w, r)
+}
+
+func (s *Server) handleHostAudit(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	rt := s.hostRuntime
+	s.mu.Unlock()
+
+	var logger *audit.Logger
+	if rt != nil && rt.Host.Audit != nil {
+		logger = rt.Host.Audit
+	} else {
+		logger = audit.NewLogger(s.layout.AuditFile())
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		limit := 60
+		if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
+			limit = v
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"entries": logger.List(limit)})
+	case http.MethodDelete:
+		if err := logger.Clear(); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"entries": []audit.Entry{}})
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "GET or DELETE required"})
+	}
+}
+
 func firewallPowerShellCmd(cfg config.ServerConfig) string {
 	port := "8787"
 	if _, p, err := net.SplitHostPort(cfg.ListenAddr); err == nil && p != "" {
@@ -1124,7 +1450,7 @@ func buildAIDiagPrompt(peer config.PeerConfig, localIPs []string, route transpor
 	if connErr != nil {
 		sb.WriteString(fmt.Sprintf("- 当前结果: 不可达 (%v)\n", connErr))
 	} else {
-		sb.WriteString(fmt.Sprintf("- 当前选路: %s -> %s (RTT %.1f ms, 丢包 %.0f%%)\n", route.PathType, route.Endpoint, route.AvgRTTMS, route.LossPct))
+		sb.WriteString(fmt.Sprintf("- 当前选路: %s -> %s (RTT %.1f ms, 抖动 %.1f ms, 丢包 %.0f%%)\n", route.PathType, route.Endpoint, route.AvgRTTMS, route.JitterMS, route.LossPct))
 	}
 	if len(route.Warnings) > 0 {
 		sb.WriteString("- 诊断告警:\n")

@@ -26,14 +26,14 @@
 
 ## 核心特性
 
-### 原生浅色桌面体验、双语界面与自动更新
-- **紧凑原生 Windows 11 窗口**：零黑框闪烁（`-H=windowsgui`），支持 Per-Monitor V2 高分屏缩放、主机模式最小化至系统托盘后台驻留、`riglink://pair?...` 一键配对口令，以及内置的**双栏「文件传输」**工作台。
-- **简体中文 / English 一键实时切换**：侧边栏底部内置语言切换按钮，零刷新瞬时切换全界面语言，偏好便携持久化在同目录 `ui-prefs.json`。
-- **SHA-256 校验自动更新**：对接 GitHub Releases `release-manifest.json`（不触发 GitHub API 限流），自动识别当前为安装版还是便携版，下载后强制校验 SHA-256 指纹，安全执行静默覆盖安装或便携版原地原子替换（可在设置中随时开关，也支持命令行 `riglink.exe update --apply`）。
+### 原生暖色桌面体验、双语界面与自动更新
+- **紧凑原生 Windows 11 窗口**：零黑框闪烁（`-H=windowsgui`），支持 Per-Monitor V2 高分屏缩放、设置中自由切换**「关闭窗口直接退出 / 最小化到系统托盘」**、可选**开机静默自启被控服务**（写 `HKCU\Run`，无需管理员权限）、`riglink://pair?...` 一键配对口令，以及支持别名与一键切换的**常用工作站设备簿（`peers.json`）**。
+- **双栏文件传输工作台（断点续传 & 右键安全管理）**：支持**单任务/全部暂停与恢复**（偏移量分块续传 + 整文件/分片 SHA-256 校验）、右键菜单与二次确认弹窗（**本机删除安全移入 Windows 回收站**，远端删除带不可撤销提示与目录策略护栏）、表头排序、即时筛选、同名冲突策略（覆盖/跳过/自动重命名）、跨栏拖拽直传，以及纯字节滑动瞬时速率（`GB/s` → `MB/s` → `KB/s` → `B/s`）。
+- **简体中文 / English 一键切换 & SHA-256 自动更新**：顶栏即时切换中英文；自动更新对接 GitHub Releases `release-manifest.json`（不触发 API 限流），支持安装版静默升级与便携版原地原子替换。
 
-### 双栈直连与端到端强认证
-- **IPv4 + 校园网公网 IPv6 并行竞速**：自动双栈监听并并行探测候选地址；内置**链路检测**，自动测量多轮 RTT/丢包、提示跨子网隔离与本地代理/TUN 网卡劫持。
-- **严格 TLS 叶证书指纹锁定**：首次启动生成 ECDSA P-256 自签名证书（`identity.pem`），6 位一次性配对码（10 分钟有效、单次即毁、输错 5 次锁定），后续所有请求经 `VerifyPeerCertificate` 强校验叶证书 SHA-256 指纹 + 256-bit Bearer Token（服务端仅存哈希）。
+### 双栈直连、双向测速与端到端强认证
+- **IPv4 + 校园网公网 IPv6 竞速 & 双向纯内存测速**：自动双栈监听、多路并行竞速与可达地址自动优选；内置**链路检测**，提供多轮 Min/Avg/P95 RTT、**抖动（Jitter）**、丢包率、**零落盘双向纯内存吞吐测速**，以及跨子网隔离与代理/TUN 冲突排查。
+- **严格 TLS 指纹锁定与主机安全审计**：ECDSA P-256 自签名证书（`identity.pem`）+ 6 位一次性配对码 + `VerifyPeerCertificate` 叶证书 SHA-256 强校验 + 256-bit Bearer Token（仅存哈希）；支持对单个已配对设备**一键临时暂停/恢复访问**，并提供主机端**安全审计日志（`audit.jsonl`）**。
 - **严禁内置公共中继**：`allow_public_relay` 固定强制为 `false`。纯局域网/校园网 IPv6 开箱直连，跨网动态 IP 可按需自建开源的私有 `coord/` 信令或盲转发中继。
 
 ### 面向 Windows 与单卡 GPU 的执行引擎
@@ -74,9 +74,11 @@
 ├─ riglink.exe
 ├─ config.json          # 主机端配置（首次启动自动生成，allowed_roots 默认为空 []）
 ├─ identity.pem         # 主机端 ECDSA P-256 证书与私钥
-├─ devices.json         # 已授权客户端列表（仅保存 Token 的 SHA-256 哈希）
-├─ peer.json            # 控制端保存的目标地址、证书指纹与 Bearer Token
-├─ ui-prefs.json        # 中英文界面语言与自动更新开关偏好
+├─ devices.json         # 已授权客户端列表（Token SHA-256 哈希与暂停状态）
+├─ peer.json            # 当前激活工作站的目标地址、证书指纹与 Bearer Token（供 MCP/CLI 使用）
+├─ peers.json           # 多工作站常用设备簿与自定义别名
+├─ audit.jsonl          # 主机端轻量安全审计日志（自动滚动截断）
+├─ ui-prefs.json        # 中英文界面、关闭窗口行为、开机自启与传输冲突策略偏好
 ├─ jobs/<job_id>/       # 异步任务元数据（meta.json）与全量日志（output.log）
 ├─ .riglink_bak/        # 文件覆写前的自动单步轻量备份
 └─ .webview2/           # 原生窗口 WebView2 便携缓存目录

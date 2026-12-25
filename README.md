@@ -27,13 +27,13 @@ No cloud accounts, no built-in public relays, no external runtimes — everythin
 ## Highlights
 
 ### Native Desktop Experience, Bilingual UI & Auto-Updates
-- **Compact Native Windows 11 Window**: Zero console flash (`-H=windowsgui`), Per-Monitor V2 HiDPI scaling, system tray background residency when hosting, one-click `riglink://pair?...` invite tickets, and a dual-pane **File Transfer** view.
-- **Instant Bilingual UI (`English` / `简体中文`)**: One-click language switcher right in the sidebar, persisted portably alongside the app with zero reload required.
-- **Built-In SHA-256 Verified Auto-Updates**: Checks GitHub Releases (`release-manifest.json`, avoiding REST API rate limits), auto-detects Installed vs. Portable mode, strictly verifies SHA-256 checksums before touching any binary, and performs either a silent installer upgrade or an atomic in-place portable swap (toggleable anytime in Settings or via `riglink.exe update --apply`).
+- **Compact Native Windows 11 Window**: Zero console flash (`-H=windowsgui`), Per-Monitor V2 HiDPI scaling, configurable **Minimize to System Tray vs. Direct Exit** close behavior, optional **Auto-Start Host on Windows Sign-In** (`HKCU\Run`), one-click `riglink://pair?...` invite tickets, and a **Saved Workstations Book** (`peers.json`) for multi-rig switching.
+- **Resumable Dual-Pane File Transfer**: Direct P2P streaming with **Pause / Resume / Retry** (offset-based chunked resume + SHA-256 verification), right-click context menu with two-step modal confirmation (**Windows Recycle Bin** for local deletes, policy-guarded remote delete & rename), column sorting, live search filter, conflict policies (`Overwrite` / `Skip` / `Auto-Rename`), drag-and-drop across panes, and sliding-window byte speeds (`GB/s` → `MB/s` → `KB/s` → `B/s`).
+- **Instant Bilingual UI (`English` / `简体中文`) & SHA-256 Auto-Updates**: One-click language switcher in the top bar plus rate-limit-free GitHub Releases updates (`release-manifest.json`) supporting both silent installer upgrades and atomic portable swaps.
 
-### Dual-Stack Networking & Zero-Trust Pinning
-- **IPv4 + Global Campus IPv6 Racing**: Automatically listens on dual-stack TCP and races candidate endpoints in parallel; includes built-in **Link Check** diagnostics with RTT/loss measurement, cross-subnet mismatch warnings, and local VPN/TUN interference detection.
-- **Strict Cryptographic Pinning**: Generates an ECDSA P-256 certificate (`identity.pem`) on first launch, pairs with a 6-digit single-use code (10-min TTL, 5-attempt lockout), and enforces exact leaf certificate SHA-256 verification (`VerifyPeerCertificate`) plus hashed 256-bit Bearer tokens (`ConstantTimeCompare`).
+### Dual-Stack Networking, Speedtest & Zero-Trust Pinning
+- **IPv4 + Global Campus IPv6 Racing & Bidirectional Speedtest**: Automatically listens on dual-stack TCP, races candidate endpoints in parallel with automatic endpoint promotion, and includes **Link Check** diagnostics with Min/Avg/P95 RTT, **Jitter**, packet loss, **zero-disk in-memory upload/download speedtest**, cross-subnet warnings, and proxy/TUN interference detection.
+- **Strict Cryptographic Pinning & Host Audit**: Generates an ECDSA P-256 certificate (`identity.pem`) on first launch, pairs with a 6-digit single-use code (10-min TTL, 5-attempt lockout), enforces leaf certificate SHA-256 pinning (`VerifyPeerCertificate`) + hashed 256-bit Bearer tokens, and provides **temporary per-device Pause/Resume** plus a bounded **Host Security Audit Log (`audit.jsonl`)**.
 - **Zero Built-In Public Relays**: `allow_public_relay` is permanently enforced to `false`. Works purely over LAN/campus IPv6, or with your own optional self-hosted `coord/` signaling server / blind relay.
 
 ### Built for Windows & Single-GPU Workstations
@@ -74,9 +74,11 @@ your-riglink-folder/
 ├─ riglink.exe
 ├─ config.json          # Host settings (auto-created with empty allowed_roots: [])
 ├─ identity.pem         # Host ECDSA P-256 TLS certificate & private key
-├─ devices.json         # Paired controller records (SHA-256 token hashes only)
-├─ peer.json            # Controller's pinned host endpoint, fingerprint & Bearer token
-├─ ui-prefs.json        # Bilingual language & auto-update toggle
+├─ devices.json         # Paired controller records (SHA-256 token hashes & suspend state)
+├─ peer.json            # Active workstation pinned endpoint, fingerprint & Bearer token (used by MCP/CLI)
+├─ peers.json           # Saved multi-workstation book with custom aliases
+├─ audit.jsonl          # Bounded host security audit log
+├─ ui-prefs.json        # Bilingual language, close-to-tray, autostart & conflict preferences
 ├─ jobs/<job_id>/       # Async job metadata (meta.json) & full output.log
 ├─ .riglink_bak/        # Automatic single-step backups before file overwrites
 └─ .webview2/           # Portable WebView2 runtime cache

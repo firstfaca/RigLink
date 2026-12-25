@@ -16,10 +16,12 @@ import (
 )
 
 var (
-	ErrPairingInvalid = errors.New("invalid pairing code")
-	ErrPairingExpired = errors.New("pairing code has expired")
-	ErrPairingUsed    = errors.New("pairing code has already been used")
-	ErrPairingLocked  = errors.New("pairing temporarily locked due to too many failed attempts")
+	ErrPairingInvalid  = errors.New("invalid pairing code")
+	ErrPairingExpired  = errors.New("pairing code has expired")
+	ErrPairingUsed     = errors.New("pairing code has already been used")
+	ErrPairingLocked   = errors.New("pairing temporarily locked due to too many failed attempts")
+	ErrUnauthorized    = errors.New("invalid Bearer token")
+	ErrDeviceSuspended = errors.New("device access is temporarily suspended by host")
 )
 
 const (
@@ -230,10 +232,18 @@ func (s *TokenStore) AddDevice(deviceName string) (clientID string, rawToken str
 	return clientID, rawToken, nil
 }
 
-// VerifyBearer validates a raw Bearer token in constant time across all paired devices.
+// VerifyBearer validates a raw Bearer token in constant time across all active
+// (non-suspended) paired devices.
 func (s *TokenStore) VerifyBearer(rawToken string) (config.PairedDevice, bool) {
+	dev, err := s.VerifyBearerStatus(rawToken)
+	return dev, err == nil
+}
+
+// VerifyBearerStatus validates a raw Bearer token in constant time and distinguishes
+// unknown tokens (ErrUnauthorized) from paused devices (ErrDeviceSuspended).
+func (s *TokenStore) VerifyBearerStatus(rawToken string) (config.PairedDevice, error) {
 	if rawToken == "" {
-		return config.PairedDevice{}, false
+		return config.PairedDevice{}, ErrUnauthorized
 	}
 	sum := sha256.Sum256([]byte(rawToken))
 	gotHex := hex.EncodeToString(sum[:])
@@ -251,7 +261,36 @@ func (s *TokenStore) VerifyBearer(rawToken string) (config.PairedDevice, bool) {
 			found = true
 		}
 	}
-	return matched, found
+	if !found {
+		return config.PairedDevice{}, ErrUnauthorized
+	}
+	if matched.Suspended {
+		return matched, ErrDeviceSuspended
+	}
+	return matched, nil
+}
+
+// SetSuspended temporarily pauses or resumes a paired device without revoking its token.
+func (s *TokenStore) SetSuspended(clientID string, suspended bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i, d := range s.data.Devices {
+		if d.ClientID == clientID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return fmt.Errorf("device not found: %s", clientID)
+	}
+	prev := s.data.Devices[idx].Suspended
+	s.data.Devices[idx].Suspended = suspended
+	if err := config.SaveDevices(s.path, s.data); err != nil {
+		s.data.Devices[idx].Suspended = prev
+		return fmt.Errorf("save devices.json: %w", err)
+	}
+	return nil
 }
 
 // Count returns the number of paired devices.

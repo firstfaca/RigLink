@@ -216,6 +216,7 @@ type FSTransferRequest struct {
 	LocalPath  string `json:"local_path"`
 	RemotePath string `json:"remote_path"`
 	Overwrite  *bool  `json:"overwrite,omitempty"`
+	Conflict   string `json:"conflict,omitempty"` // overwrite | skip | rename
 }
 
 type FSTransferResponse struct {
@@ -223,10 +224,30 @@ type FSTransferResponse struct {
 	LocalPath        string  `json:"local_path"`
 	RemotePath       string  `json:"remote_path"`
 	FilesTransferred int     `json:"files_transferred"`
+	FilesSkipped     int     `json:"files_skipped,omitempty"`
 	BytesTransferred int64   `json:"bytes_transferred"`
 	DurationMS       int64   `json:"duration_ms"`
 	SpeedMBPS        float64 `json:"speed_mbps"`
+	SpeedBytesPerSec float64 `json:"speed_bytes_per_sec,omitempty"`
 	SHA256           string  `json:"sha256,omitempty"`
+}
+
+// SpeedTestResult holds bidirectional in-memory link throughput and jitter measurements.
+type SpeedTestResult struct {
+	DownloadBytesPerSec float64 `json:"download_bytes_per_sec"`
+	UploadBytesPerSec   float64 `json:"upload_bytes_per_sec"`
+	DownloadBytes       int64   `json:"download_bytes"`
+	UploadBytes         int64   `json:"upload_bytes"`
+	DownloadMS          int64   `json:"download_ms"`
+	UploadMS            int64   `json:"upload_ms"`
+	RTTMinMS            float64 `json:"rtt_min_ms"`
+	RTTAvgMS            float64 `json:"rtt_avg_ms"`
+	RTTP95MS            float64 `json:"rtt_p95_ms"`
+	JitterMS            float64 `json:"jitter_ms"`
+	LossPct             float64 `json:"loss_pct"`
+	PathType            string  `json:"path_type"`
+	Endpoint            string  `json:"endpoint"`
+	DurationMS          int64   `json:"duration_ms"`
 }
 
 // --- Short command execution ---

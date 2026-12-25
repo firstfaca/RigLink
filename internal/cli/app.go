@@ -132,6 +132,8 @@ func runDesktopApp(layout paths.Layout, args []string) error {
 	fs := flag.NewFlagSet("ui", flag.ContinueOnError)
 	useBrowser := fs.Bool("browser", false, "Open in system browser instead of native desktop window")
 	port := fs.Int("port", 0, "Optional local loopback port (default ephemeral :0)")
+	startTray := fs.Bool("tray", false, "Start minimized in the Windows system tray")
+	autostartHost := fs.Bool("autostart-host", false, "Automatically start Host Mode on launch")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -147,6 +149,9 @@ func runDesktopApp(layout paths.Layout, args []string) error {
 	if err != nil {
 		return err
 	}
+	if *autostartHost {
+		_ = srv.StartHostBackground()
+	}
 
 	uiURL, stopServer, err := srv.StartBackground(*port)
 	if err != nil {
@@ -159,8 +164,15 @@ func runDesktopApp(layout paths.Layout, args []string) error {
 		URL:           uiURL,
 		BaseDir:       layout.BaseDir,
 		Width:         1040,
-		Height:        620,
+		Height:        640,
+		StartHidden:   *startTray,
 		IsHostRunning: srv.IsHostRunning,
+		CloseAction: func() string {
+			return srv.CurrentPrefs().CloseAction
+		},
+		Language: func() string {
+			return srv.CurrentPrefs().Language
+		},
 	})
 	if err != nil {
 		// Graceful fallback only if WebView2 runtime is missing on an older OS.

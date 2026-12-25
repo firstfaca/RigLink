@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"sort"
@@ -25,7 +26,10 @@ const (
 type CandidateProbe struct {
 	Address   string  `json:"address"`
 	Reachable bool    `json:"reachable"`
+	MinRTTMS  float64 `json:"min_rtt_ms,omitempty"`
 	AvgRTTMS  float64 `json:"avg_rtt_ms"`
+	P95RTTMS  float64 `json:"p95_rtt_ms,omitempty"`
+	JitterMS  float64 `json:"jitter_ms,omitempty"`
 	LossPct   float64 `json:"loss_pct"`
 	Error     string  `json:"error,omitempty"`
 }
@@ -35,16 +39,20 @@ type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // RouteResult summarizes the chosen staged transport path and diagnostics.
 type RouteResult struct {
-	PathType    string           `json:"path_type"`
-	Endpoint    string           `json:"endpoint"`
-	Candidates  []CandidateProbe `json:"candidates"`
-	AvgRTTMS    float64          `json:"avg_rtt_ms"`
-	LossPct     float64          `json:"loss_pct"`
-	Warnings    []string         `json:"warnings,omitempty"`
-	CoordUsed   bool             `json:"coord_used"`
-	CoordError  string           `json:"coord_error,omitempty"`
-	P2PNote     string           `json:"p2p_note,omitempty"`
-	DialContext DialFunc         `json:"-"`
+	PathType       string           `json:"path_type"`
+	Endpoint       string           `json:"endpoint"`
+	Candidates     []CandidateProbe `json:"candidates"`
+	MinRTTMS       float64          `json:"min_rtt_ms,omitempty"`
+	AvgRTTMS       float64          `json:"avg_rtt_ms"`
+	P95RTTMS       float64          `json:"p95_rtt_ms,omitempty"`
+	JitterMS       float64          `json:"jitter_ms,omitempty"`
+	LossPct        float64          `json:"loss_pct"`
+	Warnings       []string         `json:"warnings,omitempty"`
+	CoordUsed      bool             `json:"coord_used"`
+	CoordError     string           `json:"coord_error,omitempty"`
+	FreshEndpoints []string         `json:"fresh_endpoints,omitempty"`
+	P2PNote        string           `json:"p2p_note,omitempty"`
+	DialContext    DialFunc         `json:"-"`
 }
 
 // Connector implements the 3-stage fallback connection strategy:
@@ -104,6 +112,7 @@ func (c *Connector) Resolve(ctx context.Context, probeRounds int) (RouteResult, 
 				}
 			}
 			candidates = dedupeStrings(append(fresh, candidates...))
+			result.FreshEndpoints = candidates
 		}
 	}
 
@@ -125,7 +134,10 @@ func (c *Connector) Resolve(ctx context.Context, probeRounds int) (RouteResult, 
 		best := probes[bestIdx]
 		result.PathType = PathLANDirect
 		result.Endpoint = best.Address
+		result.MinRTTMS = best.MinRTTMS
 		result.AvgRTTMS = best.AvgRTTMS
+		result.P95RTTMS = best.P95RTTMS
+		result.JitterMS = best.JitterMS
 		result.LossPct = best.LossPct
 		targetAddr := best.Address
 		result.DialContext = func(dialCtx context.Context, network, _ string) (net.Conn, error) {
@@ -213,8 +225,7 @@ func (c *Connector) probeAll(ctx context.Context, candidates []string, rounds in
 
 func (c *Connector) probeCandidate(ctx context.Context, addr string, rounds int) CandidateProbe {
 	d := &net.Dialer{Timeout: c.ProbeWait}
-	var totalMS float64
-	var okCount int
+	samples := make([]float64, 0, rounds)
 	var lastErr string
 
 	for r := 0; r < rounds; r++ {
@@ -230,18 +241,38 @@ func (c *Connector) probeCandidate(ctx context.Context, addr string, rounds int)
 		}
 		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
 		_ = conn.Close()
-		totalMS += elapsed
-		okCount++
+		samples = append(samples, elapsed)
 		if r+1 < rounds {
 			time.Sleep(40 * time.Millisecond)
 		}
 	}
 
 	probe := CandidateProbe{Address: addr}
-	if okCount > 0 {
+	if len(samples) > 0 {
 		probe.Reachable = true
-		probe.AvgRTTMS = totalMS / float64(okCount)
-		probe.LossPct = float64(rounds-okCount) * 100.0 / float64(rounds)
+		var sum, jitterSum float64
+		for i, v := range samples {
+			sum += v
+			if i > 0 {
+				jitterSum += math.Abs(v - samples[i-1])
+			}
+		}
+		sorted := append([]float64(nil), samples...)
+		sort.Float64s(sorted)
+		probe.MinRTTMS = math.Round(sorted[0]*100) / 100
+		probe.AvgRTTMS = math.Round((sum/float64(len(samples)))*100) / 100
+		p95Idx := int(math.Ceil(float64(len(sorted))*0.95)) - 1
+		if p95Idx < 0 {
+			p95Idx = 0
+		}
+		if p95Idx >= len(sorted) {
+			p95Idx = len(sorted) - 1
+		}
+		probe.P95RTTMS = math.Round(sorted[p95Idx]*100) / 100
+		if len(samples) > 1 {
+			probe.JitterMS = math.Round((jitterSum/float64(len(samples)-1))*100) / 100
+		}
+		probe.LossPct = float64(rounds-len(samples)) * 100.0 / float64(rounds)
 	} else {
 		probe.Reachable = false
 		probe.LossPct = 100

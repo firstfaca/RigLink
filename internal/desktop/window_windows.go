@@ -126,6 +126,8 @@ type trayController struct {
 	origWndProc   uintptr
 	hIcon         uintptr
 	isHostRunning func() bool
+	closeAction   func() string
+	language      func() string
 	forceExit     bool
 	balloonShown  bool
 	trayAdded     bool
@@ -144,7 +146,10 @@ type Options struct {
 	BaseDir       string // WebView2 cache stays strictly portable inside BaseDir/.webview2
 	Width         uint
 	Height        uint
+	StartHidden   bool
 	IsHostRunning func() bool
+	CloseAction   func() string // returns "tray" | "exit"
+	Language      func() string // returns "zh-CN" | "en"
 }
 
 // Run launches a native Win32/WebView2 standalone desktop window with dark titlebar
@@ -198,7 +203,7 @@ func Run(opts Options) error {
 		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, hIcon)
 	}
 
-	tc := installTray(hwnd, hIcon, opts.IsHostRunning)
+	tc := installTray(hwnd, hIcon, opts.IsHostRunning, opts.CloseAction, opts.Language)
 	defer tc.cleanup()
 
 	// Refine with per-window monitor DPI, set DPI-aware min size, and center in work area.
@@ -211,6 +216,9 @@ func Run(opts Options) error {
 	centerWindowInWorkArea(hwnd, physW, physH)
 
 	w.Navigate(opts.URL)
+	if opts.StartHidden {
+		_, _, _ = procShowWindow.Call(hwnd, swHide)
+	}
 	w.Run()
 	return nil
 }
@@ -281,11 +289,13 @@ func enableLightTitleBar(hwnd uintptr) {
 	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, 36, uintptr(unsafe.Pointer(&textColor)), unsafe.Sizeof(textColor))
 }
 
-func installTray(hwnd, hIcon uintptr, isHostRunning func() bool) *trayController {
+func installTray(hwnd, hIcon uintptr, isHostRunning func() bool, closeAction func() string, language func() string) *trayController {
 	tc := &trayController{
 		hwnd:          hwnd,
 		hIcon:         hIcon,
 		isHostRunning: isHostRunning,
+		closeAction:   closeAction,
+		language:      language,
 	}
 	orig, _, _ := procSetWindowLongPtrW.Call(hwnd, gwlpWndProc, subclassProcPtr)
 	tc.origWndProc = orig
@@ -301,11 +311,15 @@ func installTray(hwnd, hIcon uintptr, isHostRunning func() bool) *trayController
 	nid.UFlags = nifMessage | nifIcon | nifTip
 	nid.UCallbackMessage = wmTrayCallback
 	nid.HIcon = hIcon
-	copyUTF16(nid.SzTip[:], "RigLink — 远程工作站与 AI MCP 桥接")
+	copyUTF16(nid.SzTip[:], "RigLink")
 	if r, _, _ := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&nid))); r != 0 {
 		tc.trayAdded = true
 	}
 	return tc
+}
+
+func (tc *trayController) isEnglish() bool {
+	return tc.language != nil && tc.language() == "en"
 }
 
 func (tc *trayController) showBackgroundBalloon() {
@@ -319,8 +333,13 @@ func (tc *trayController) showBackgroundBalloon() {
 	nid.UID = 1
 	nid.UFlags = nifInfo
 	nid.DwInfoFlags = niifInfo
-	copyUTF16(nid.SzInfoTitle[:], "RigLink 主机端已在后台运行")
-	copyUTF16(nid.SzInfo[:], "双击右下角托盘图标可重新打开控制台，右键可彻底退出。")
+	if tc.isEnglish() {
+		copyUTF16(nid.SzInfoTitle[:], "RigLink minimized to system tray")
+		copyUTF16(nid.SzInfo[:], "Click the tray icon to reopen, or right-click to exit.")
+	} else {
+		copyUTF16(nid.SzInfoTitle[:], "RigLink 已最小化到系统托盘")
+		copyUTF16(nid.SzInfo[:], "点击右下角托盘图标可重新打开，右键可彻底退出程序。")
+	}
 	_, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&nid)))
 }
 
@@ -360,8 +379,14 @@ func (tc *trayController) showContextMenu() {
 	}
 	defer procDestroyMenu.Call(hMenu)
 
-	showText, _ := syscall.UTF16PtrFromString("显示 RigLink 窗口")
-	quitText, _ := syscall.UTF16PtrFromString("退出 RigLink（停止主机服务）")
+	showLabel := "显示 RigLink 窗口"
+	quitLabel := "退出 RigLink"
+	if tc.isEnglish() {
+		showLabel = "Open RigLink"
+		quitLabel = "Exit RigLink"
+	}
+	showText, _ := syscall.UTF16PtrFromString(showLabel)
+	quitText, _ := syscall.UTF16PtrFromString(quitLabel)
 	_, _, _ = procAppendMenuW.Call(hMenu, mfString, cmdTrayShow, uintptr(unsafe.Pointer(showText)))
 	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
 	_, _, _ = procAppendMenuW.Call(hMenu, mfString, cmdTrayQuit, uintptr(unsafe.Pointer(quitText)))
@@ -383,12 +408,19 @@ func trayWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 
 	switch msg {
 	case wmClose:
-		// When Host Mode is running on the desktop, closing the window minimizes to
-		// the system tray so the RTX 4070 Ti workstation stays online silently!
-		if !tc.forceExit && tc.isHostRunning != nil && tc.isHostRunning() {
-			_, _, _ = procShowWindow.Call(hwnd, swHide)
-			tc.showBackgroundBalloon()
-			return 0
+		// Honor user's Settings -> Close Window Behavior ("tray" vs "exit").
+		if !tc.forceExit {
+			shouldTray := false
+			if tc.closeAction != nil {
+				shouldTray = tc.closeAction() == "tray"
+			} else if tc.isHostRunning != nil && tc.isHostRunning() {
+				shouldTray = true
+			}
+			if shouldTray {
+				_, _, _ = procShowWindow.Call(hwnd, swHide)
+				tc.showBackgroundBalloon()
+				return 0
+			}
 		}
 		tc.removeTray()
 

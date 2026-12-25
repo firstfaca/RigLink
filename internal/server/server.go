@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"riglink/internal/audit"
 	"riglink/internal/config"
 	"riglink/internal/discovery"
 	"riglink/internal/execengine"
@@ -37,7 +38,33 @@ type HostServer struct {
 	Engine     *execengine.Engine
 	Scheduler  *scheduler.Scheduler
 	SysInfo    *sysinfo.Collector
+	Audit      *audit.Logger
 	ListenPort int
+}
+
+type authClientCtxKey struct{}
+
+func authClientFromReq(r *http.Request) config.PairedDevice {
+	if v, ok := r.Context().Value(authClientCtxKey{}).(config.PairedDevice); ok {
+		return v
+	}
+	return config.PairedDevice{}
+}
+
+func (s *HostServer) recordAudit(r *http.Request, action, target string, ok bool, detail string) {
+	if s.Audit == nil {
+		return
+	}
+	dev := authClientFromReq(r)
+	s.Audit.Record(audit.Entry{
+		ClientID:   dev.ClientID,
+		ClientName: dev.DeviceName,
+		RemoteAddr: r.RemoteAddr,
+		Action:     action,
+		Target:     target,
+		OK:         ok,
+		Detail:     detail,
+	})
 }
 
 // Handler returns the complete /api/v1/* HTTP router.
@@ -67,6 +94,10 @@ func (s *HostServer) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/jobs/logs", s.requireAuth(s.handleJobLogs))
 	mux.HandleFunc("/api/v1/jobs/kill", s.requireAuth(s.handleJobKill))
 
+	// Bidirectional in-memory link speedtest endpoints (zero disk I/O).
+	mux.HandleFunc("/api/v1/net/speedtest/download", s.requireAuth(s.handleSpeedTestDownload))
+	mux.HandleFunc("/api/v1/net/speedtest/upload", s.requireAuth(s.handleSpeedTestUpload))
+
 	return mux
 }
 
@@ -94,11 +125,28 @@ func (s *HostServer) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		rawToken := strings.TrimSpace(auth[len("bearer "):])
-		if _, ok := s.Tokens.VerifyBearer(rawToken); !ok {
+		dev, err := s.Tokens.VerifyBearerStatus(rawToken)
+		if err != nil {
+			if errors.Is(err, security.ErrDeviceSuspended) {
+				if s.Audit != nil {
+					s.Audit.Record(audit.Entry{
+						ClientID:   dev.ClientID,
+						ClientName: dev.DeviceName,
+						RemoteAddr: r.RemoteAddr,
+						Action:     "auth_blocked",
+						Target:     r.URL.Path,
+						OK:         false,
+						Detail:     "device temporarily suspended by host",
+					})
+				}
+				writeErr(w, http.StatusForbidden, "this device is temporarily suspended by the host", "device_suspended")
+				return
+			}
 			writeErr(w, http.StatusUnauthorized, "invalid Bearer token", "unauthorized")
 			return
 		}
-		next(w, r)
+		ctx := context.WithValue(r.Context(), authClientCtxKey{}, dev)
+		next(w, r.WithContext(ctx))
 	}
 }
 
@@ -134,6 +182,17 @@ func (s *HostServer) handlePair(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, fmt.Sprintf("persist paired device: %v", err), "internal_error")
 		return
+	}
+	if s.Audit != nil {
+		s.Audit.Record(audit.Entry{
+			ClientID:   clientID,
+			ClientName: req.DeviceName,
+			RemoteAddr: r.RemoteAddr,
+			Action:     "pair",
+			Target:     clientID,
+			OK:         true,
+			Detail:     "device paired successfully",
+		})
 	}
 
 	endpoints := discovery.LocalHostEndpoints(s.ListenPort)
@@ -206,6 +265,7 @@ func (s *HostServer) handleFSWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.FS.Write(req)
+	s.recordAudit(r, "fs_write", req.Path, err == nil, errDetail(err, fmt.Sprintf("%d bytes", resp.BytesWritten)))
 	writeResultOrErr(w, resp, err)
 }
 
@@ -215,6 +275,7 @@ func (s *HostServer) handleFSEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.FS.Edit(req)
+	s.recordAudit(r, "fs_edit", req.Path, err == nil, errDetail(err, fmt.Sprintf("%d replacements", resp.Replacements)))
 	writeResultOrErr(w, resp, err)
 }
 
@@ -233,15 +294,58 @@ func (s *HostServer) handleFSManage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.FS.Manage(req)
+	detail := req.Op
+	if req.Dst != "" {
+		detail += " -> " + req.Dst
+	}
+	s.recordAudit(r, "fs_"+strings.ToLower(strings.TrimSpace(req.Op)), req.Src, err == nil, errDetail(err, detail))
 	writeResultOrErr(w, resp, err)
 }
 
 // handleFSUpload streams raw binary bytes directly into a temp file inside the
-// resolved target directory, checks optional X-Expected-SHA256, syncs, and
-// atomically renames to the destination path (zero base64 overhead).
+// resolved target directory. Supports both single-shot streaming (v0.1.0 compatible)
+// and resumable chunk/offset uploads via upload_id + offset + final, plus conflict
+// policies (overwrite | skip | rename) and GET offset probing.
 func (s *HostServer) handleFSUpload(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	rawPath := strings.TrimSpace(q.Get("path"))
+	uploadID := sanitizeUploadID(q.Get("upload_id"))
+
+	// GET probes existing partial upload offset for resumable transfers.
+	if r.Method == http.MethodGet {
+		resolved, err := s.FS.Policy.ResolvePath(rawPath, false)
+		if err != nil {
+			writeResultOrErr(w, nil, err)
+			return
+		}
+		partPath := ""
+		var offset int64
+		exists := false
+		if uploadID != "" {
+			partPath = filepath.Join(filepath.Dir(resolved), ".riglink-up-"+uploadID+".part")
+			if fi, statErr := os.Stat(partPath); statErr == nil && !fi.IsDir() {
+				offset = fi.Size()
+				exists = true
+			}
+		}
+		destExists := false
+		var destSize int64
+		if fi, statErr := os.Stat(resolved); statErr == nil && !fi.IsDir() {
+			destExists = true
+			destSize = fi.Size()
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"exists":      exists,
+			"offset":      offset,
+			"dest_exists": destExists,
+			"dest_size":   destSize,
+			"resumable":   true,
+		})
+		return
+	}
+
 	if r.Method != http.MethodPost && r.Method != http.MethodPut {
-		writeErr(w, http.StatusMethodNotAllowed, "POST or PUT required", "method_not_allowed")
+		writeErr(w, http.StatusMethodNotAllowed, "GET, POST or PUT required", "method_not_allowed")
 		return
 	}
 	// Extend deadlines for large streaming file transfers (e.g. multi-GB datasets/weights).
@@ -249,22 +353,59 @@ func (s *HostServer) handleFSUpload(w http.ResponseWriter, r *http.Request) {
 	_ = rc.SetReadDeadline(time.Time{})
 	_ = rc.SetWriteDeadline(time.Time{})
 
-	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
-	overwrite := !strings.EqualFold(r.URL.Query().Get("overwrite"), "false")
+	overwrite := !strings.EqualFold(q.Get("overwrite"), "false")
+	conflict := strings.ToLower(strings.TrimSpace(q.Get("conflict")))
+	if conflict == "" {
+		if overwrite {
+			conflict = config.ConflictOverwrite
+		} else {
+			conflict = config.ConflictSkip
+		}
+	}
+	offset := int64(0)
+	if offStr := strings.TrimSpace(q.Get("offset")); offStr != "" {
+		parsed, err := strconv.ParseInt(offStr, 10, 64)
+		if err != nil || parsed < 0 {
+			writeErr(w, http.StatusBadRequest, "invalid offset", "bad_request")
+			return
+		}
+		offset = parsed
+	}
+	isFinal := !strings.EqualFold(strings.TrimSpace(q.Get("final")), "false")
 
 	resolved, err := s.FS.Policy.ResolvePath(rawPath, false)
 	if err != nil {
 		writeResultOrErr(w, nil, err)
 		return
 	}
-	if info, statErr := os.Stat(resolved); statErr == nil {
-		if info.IsDir() {
-			writeErr(w, http.StatusBadRequest, "target path is a directory: "+resolved, "bad_request")
-			return
-		}
-		if !overwrite {
-			writeErr(w, http.StatusConflict, "file already exists and overwrite=false: "+resolved, "conflict")
-			return
+
+	// Conflict handling on initial chunk (offset == 0).
+	if offset == 0 {
+		if info, statErr := os.Stat(resolved); statErr == nil {
+			if info.IsDir() {
+				writeErr(w, http.StatusBadRequest, "target path is a directory: "+resolved, "bad_request")
+				return
+			}
+			switch conflict {
+			case config.ConflictSkip:
+				if strings.EqualFold(q.Get("overwrite"), "false") && q.Get("conflict") == "" {
+					writeErr(w, http.StatusConflict, "file already exists and overwrite=false: "+resolved, "conflict")
+					return
+				}
+				_, _ = io.Copy(io.Discard, r.Body)
+				writeJSON(w, http.StatusOK, map[string]any{
+					"path":    resolved,
+					"bytes":   info.Size(),
+					"skipped": true,
+				})
+				return
+			case config.ConflictRename:
+				resolved = uniquePathCandidate(resolved)
+				if _, pErr := s.FS.Policy.ResolvePath(resolved, false); pErr != nil {
+					writeResultOrErr(w, nil, pErr)
+					return
+				}
+			}
 		}
 	}
 
@@ -273,28 +414,69 @@ func (s *HostServer) handleFSUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "create parent dir: "+err.Error(), "internal_error")
 		return
 	}
-	// Re-verify path boundary after creating parents.
-	if _, err := s.FS.Policy.ResolvePath(rawPath, false); err != nil {
+	if _, err := s.FS.Policy.ResolvePath(resolved, false); err != nil {
 		writeResultOrErr(w, nil, err)
 		return
 	}
 
 	start := time.Now()
-	tmp, err := os.CreateTemp(parentDir, ".riglink-upload-*")
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "create temp upload file: "+err.Error(), "internal_error")
-		return
+	var (
+		tmp     *os.File
+		tmpPath string
+		cleanup bool
+	)
+
+	if uploadID != "" {
+		tmpPath = filepath.Join(parentDir, ".riglink-up-"+uploadID+".part")
+		if offset == 0 {
+			tmp, err = os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, "create upload part file: "+err.Error(), "internal_error")
+				return
+			}
+		} else {
+			fi, statErr := os.Stat(tmpPath)
+			if statErr != nil || fi.IsDir() {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error":         "partial upload not found on host",
+					"code":          "offset_mismatch",
+					"actual_offset": 0,
+				})
+				return
+			}
+			if fi.Size() != offset {
+				writeJSON(w, http.StatusConflict, map[string]any{
+					"error":         fmt.Sprintf("offset mismatch: client=%d host=%d", offset, fi.Size()),
+					"code":          "offset_mismatch",
+					"actual_offset": fi.Size(),
+				})
+				return
+			}
+			tmp, err = os.OpenFile(tmpPath, os.O_WRONLY|os.O_APPEND, 0o644)
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, "open upload part file: "+err.Error(), "internal_error")
+				return
+			}
+		}
+		// Keep .part on interruption so resumable uploads can continue.
+		cleanup = false
+	} else {
+		tmp, err = os.CreateTemp(parentDir, ".riglink-upload-*")
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "create temp upload file: "+err.Error(), "internal_error")
+			return
+		}
+		tmpPath = tmp.Name()
+		cleanup = true
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
 	defer func() {
 		if cleanup {
 			_ = os.Remove(tmpPath)
 		}
 	}()
 
-	hasher := sha256.New()
-	written, copyErr := io.Copy(io.MultiWriter(tmp, hasher), r.Body)
+	chunkHasher := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(tmp, chunkHasher), r.Body)
 	if copyErr != nil {
 		_ = tmp.Close()
 		writeErr(w, http.StatusBadRequest, "upload stream interrupted: "+copyErr.Error(), "upload_error")
@@ -310,8 +492,31 @@ func (s *HostServer) handleFSUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	gotSHA := hex.EncodeToString(hasher.Sum(nil))
+	totalSize := offset + written
+	if !isFinal {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"path":        resolved,
+			"bytes":       totalSize,
+			"chunk_bytes": written,
+			"partial":     true,
+			"duration_ms": time.Since(start).Milliseconds(),
+		})
+		return
+	}
+
+	var gotSHA string
+	if offset == 0 {
+		gotSHA = hex.EncodeToString(chunkHasher.Sum(nil))
+	} else {
+		sum, hErr := hashFileSHA256(tmpPath)
+		if hErr != nil {
+			writeErr(w, http.StatusInternalServerError, "hash uploaded file: "+hErr.Error(), "internal_error")
+			return
+		}
+		gotSHA = sum
+	}
 	if wantSHA := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Expected-SHA256"))); wantSHA != "" && wantSHA != gotSHA {
+		_ = os.Remove(tmpPath)
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("sha256 mismatch: got %s, expected %s", gotSHA, wantSHA), "checksum_mismatch")
 		return
 	}
@@ -322,15 +527,17 @@ func (s *HostServer) handleFSUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	cleanup = false
 
+	s.recordAudit(r, "fs_upload", resolved, true, fmt.Sprintf("%d bytes", totalSize))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"path":        resolved,
-		"bytes":       written,
+		"bytes":       totalSize,
 		"sha256":      gotSHA,
 		"duration_ms": time.Since(start).Milliseconds(),
 	})
 }
 
-// handleFSDownload streams a single remote file as application/octet-stream.
+// handleFSDownload streams a single remote file as application/octet-stream,
+// supporting optional `offset=<bytes>` for resumable downloads.
 func (s *HostServer) handleFSDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeErr(w, http.StatusMethodNotAllowed, "GET required", "method_not_allowed")
@@ -339,7 +546,8 @@ func (s *HostServer) handleFSDownload(w http.ResponseWriter, r *http.Request) {
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Time{})
 
-	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	q := r.URL.Query()
+	rawPath := strings.TrimSpace(q.Get("path"))
 	resolved, err := s.FS.Policy.ResolvePath(rawPath, true)
 	if err != nil {
 		writeResultOrErr(w, nil, err)
@@ -355,6 +563,20 @@ func (s *HostServer) handleFSDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	offset := int64(0)
+	if offStr := strings.TrimSpace(q.Get("offset")); offStr != "" {
+		parsed, pErr := strconv.ParseInt(offStr, 10, 64)
+		if pErr != nil || parsed < 0 {
+			writeErr(w, http.StatusBadRequest, "invalid offset", "bad_request")
+			return
+		}
+		if parsed > info.Size() {
+			writeErr(w, http.StatusRequestedRangeNotSatisfiable, "offset exceeds file size", "range_invalid")
+			return
+		}
+		offset = parsed
+	}
+
 	f, err := os.Open(resolved)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error(), "open_error")
@@ -362,16 +584,36 @@ func (s *HostServer) handleFSDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer f.Close()
 
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error(), "seek_error")
+			return
+		}
+	}
+
 	w.Header().Set("Content-Type", "application/octet-stream")
 	// Use X-File-Size + HTTP Trailer (chunked) so large files stream in a single
 	// pass while still providing end-to-end SHA-256 verification to the client.
 	w.Header().Set("X-File-Size", strconv.FormatInt(info.Size(), 10))
-	w.Header().Set("Trailer", "X-Content-SHA256")
+	w.Header().Set("X-File-Mtime", strconv.FormatInt(info.ModTime().UTC().UnixNano(), 10))
+	w.Header().Set("X-File-Offset", strconv.FormatInt(offset, 10))
+	if offset == 0 {
+		w.Header().Set("Trailer", "X-Content-SHA256")
+	} else {
+		w.Header().Set("Trailer", "X-Range-SHA256")
+	}
 	w.WriteHeader(http.StatusOK)
 
 	hasher := sha256.New()
-	if _, copyErr := io.Copy(io.MultiWriter(w, hasher), f); copyErr == nil {
-		w.Header().Set("X-Content-SHA256", hex.EncodeToString(hasher.Sum(nil)))
+	written, copyErr := io.Copy(io.MultiWriter(w, hasher), f)
+	if copyErr == nil {
+		sumHex := hex.EncodeToString(hasher.Sum(nil))
+		if offset == 0 {
+			w.Header().Set("X-Content-SHA256", sumHex)
+		} else {
+			w.Header().Set("X-Range-SHA256", sumHex)
+		}
+		s.recordAudit(r, "fs_download", resolved, true, fmt.Sprintf("%d bytes (offset=%d)", written, offset))
 	}
 }
 
@@ -381,6 +623,7 @@ func (s *HostServer) handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.Engine.ExecSync(r.Context(), req)
+	s.recordAudit(r, "exec_cmd", req.Command, err == nil && resp.ExitCode == 0, errDetail(err, fmt.Sprintf("exit=%d (%dms)", resp.ExitCode, resp.DurationMS)))
 	writeResultOrErr(w, resp, err)
 }
 
@@ -390,6 +633,7 @@ func (s *HostServer) handleJobStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.Scheduler.StartJobWithContext(r.Context(), req)
+	s.recordAudit(r, "job_start", req.Command, err == nil, errDetail(err, fmt.Sprintf("job=%s mode=%s", resp.JobID, resp.VRAMMode)))
 	writeResultOrErr(w, resp, err)
 }
 
@@ -462,7 +706,140 @@ func (s *HostServer) handleJobKill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp, err := s.Scheduler.Kill(body.JobID)
+	s.recordAudit(r, "job_kill", body.JobID, err == nil, errDetail(err, string(resp.State)))
 	writeResultOrErr(w, resp, err)
+}
+
+// speedTestChunk is a shared 64 KiB pseudo-random-like buffer reused by in-memory
+// link speedtests to prevent TLS/NIC compression bias with zero disk I/O.
+var speedTestChunk = func() []byte {
+	buf := make([]byte, 64*1024)
+	var x uint32 = 0x9E3779B9
+	for i := range buf {
+		x ^= x << 13
+		x ^= x >> 17
+		x ^= x << 5
+		buf[i] = byte(x)
+	}
+	return buf
+}()
+
+func (s *HostServer) handleSpeedTestDownload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeErr(w, http.StatusMethodNotAllowed, "GET required", "method_not_allowed")
+		return
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	total := int64(32 * 1024 * 1024)
+	if v, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("bytes")), 10, 64); err == nil && v > 0 {
+		total = v
+	}
+	const maxSpeedBytes = 256 * 1024 * 1024
+	if total > maxSpeedBytes {
+		total = maxSpeedBytes
+	}
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Speedtest-Bytes", strconv.FormatInt(total, 10))
+	w.WriteHeader(http.StatusOK)
+
+	rem := total
+	for rem > 0 {
+		if r.Context().Err() != nil {
+			break
+		}
+		n := int64(len(speedTestChunk))
+		if rem < n {
+			n = rem
+		}
+		written, err := w.Write(speedTestChunk[:n])
+		if err != nil {
+			break
+		}
+		rem -= int64(written)
+	}
+	s.recordAudit(r, "speedtest_dl", "", true, fmt.Sprintf("%d bytes streamed", total-rem))
+}
+
+func (s *HostServer) handleSpeedTestUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodPut {
+		writeErr(w, http.StatusMethodNotAllowed, "POST or PUT required", "method_not_allowed")
+		return
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	const maxSpeedBytes = 256 * 1024 * 1024
+	start := time.Now()
+	n, err := io.Copy(io.Discard, io.LimitReader(r.Body, maxSpeedBytes))
+	elapsed := time.Since(start)
+	if err != nil && n == 0 {
+		writeErr(w, http.StatusBadRequest, "upload speedtest interrupted: "+err.Error(), "speedtest_error")
+		return
+	}
+	bps := 0.0
+	if secs := elapsed.Seconds(); secs > 0.0001 {
+		bps = float64(n) / secs
+	}
+	s.recordAudit(r, "speedtest_ul", "", true, fmt.Sprintf("%d bytes in %dms", n, elapsed.Milliseconds()))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"bytes":         n,
+		"duration_ms":   elapsed.Milliseconds(),
+		"bytes_per_sec": bps,
+	})
+}
+
+func sanitizeUploadID(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	var b strings.Builder
+	for i := 0; i < len(raw) && b.Len() < 48; i++ {
+		c := raw[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+func uniquePathCandidate(path string) string {
+	dir := filepath.Dir(path)
+	base := filepath.Base(path)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	for i := 1; i < 1000; i++ {
+		cand := filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, i, ext))
+		if _, err := os.Stat(cand); os.IsNotExist(err) {
+			return cand
+		}
+	}
+	return filepath.Join(dir, fmt.Sprintf("%s (%d)%s", stem, time.Now().Unix(), ext))
+}
+
+func hashFileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func errDetail(err error, okDetail string) string {
+	if err != nil {
+		return err.Error()
+	}
+	return okDetail
 }
 
 func requirePostJSON(w http.ResponseWriter, r *http.Request, dst any, maxBytes int64) bool {

@@ -56,6 +56,8 @@ func (l Layout) ConfigFile() string          { return filepath.Join(l.BaseDir, "
 func (l Layout) IdentityFile() string        { return filepath.Join(l.BaseDir, "identity.pem") }
 func (l Layout) DevicesFile() string         { return filepath.Join(l.BaseDir, "devices.json") }
 func (l Layout) PeerFile() string            { return filepath.Join(l.BaseDir, "peer.json") }
+func (l Layout) PeersFile() string           { return filepath.Join(l.BaseDir, "peers.json") }
+func (l Layout) AuditFile() string           { return filepath.Join(l.BaseDir, "audit.jsonl") }
 func (l Layout) PrefsFile() string           { return filepath.Join(l.BaseDir, "ui-prefs.json") }
 func (l Layout) InstalledMarkerFile() string { return filepath.Join(l.BaseDir, ".riglink-installed") }
 func (l Layout) JobsDir() string             { return filepath.Join(l.BaseDir, "jobs") }

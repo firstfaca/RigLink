@@ -2,6 +2,29 @@
 
 All notable changes to RigLink will be documented in this file.
 
+## [v0.2.0] - 2026-12-26
+
+### Added
+- **File Transfer Power-Ups (Right-Click Menu, Safe Delete, Resumable Pause/Resume & Byte-Unit Speed)**:
+  - Custom warm-themed right-click context menu on both Local and Remote panes (`Send / Download`, `Rename`, `Copy Path`, `Reveal in Explorer` for local, and `Delete...`).
+  - Safe two-step confirmation modal for deletion (default focus on **Cancel**): Local deletes move files/folders reversibly to the **Windows Recycle Bin** (`SHFileOperationW` + `FOF_ALLOWUNDO`, with drive-root & OS-directory guards); Remote deletes invoke `fs_manage(delete)` with explicit irreversible warnings.
+  - Real offset-based **Pause / Resume / Retry** transfers (`Pause All` / `Resume All` + per-task controls): chunked resumable uploads (`upload_id` + `offset` + `final` with full-file SHA-256 verification), resumable offset downloads (`offset` + `X-Range-SHA256` trailer), directory completed-file skipping, and seamless backward fallback on v0.1.0 hosts.
+  - Sliding-window instantaneous transfer speed formatted cleanly in pure byte units (`GB/s` → `MB/s` → `KB/s` → `B/s`), removing ambiguous `M/s`.
+  - Transfer pane usability: clickable column sorting (Name / Modified / Type / Size), per-pane live filename filter, conflict policy selector (`Overwrite` / `Skip` / `Auto-Rename`), and drag-and-drop between Local and Remote panes.
+- **Bidirectional Link Speedtest & Jitter Diagnostics**:
+  - Zero-disk in-memory speedtest endpoints (`GET /api/v1/net/speedtest/download`, `POST /api/v1/net/speedtest/upload`) and **Speed Test** action on the Link Check tab reporting download/upload throughput (`GB/s`–`B/s`) plus Min / Avg / P95 RTT and Jitter (ms).
+  - Multi-path route racing automatically promotes winning reachable endpoints and refreshes saved workstation endpoints on reconnect.
+- **Desktop Residency & Multi-Workstation Management**:
+  - Configurable **Close Window Behavior** in Settings: choose between **Minimize to System Tray** and **Exit Application Directly** (effective immediately without restart), plus bilingual tray menu.
+  - Optional **Start at Windows Sign-In** toggle (`HKCU\...\Run`, no admin privileges needed) launching `riglink.exe ui --tray --autostart-host`.
+  - **Saved Workstations Book (`peers.json`)**: store multiple paired workstations with custom aliases, live online probing, and one-click switching (automatically syncing `peer.json` for `riglink.exe mcp` and CLI).
+- **Host Security Audit Log & Temporary Device Pause**:
+  - Persistent bounded host audit log (`audit.jsonl`) recording pairing, file mutations, transfers, command/job execution, speedtests, and blocked access attempts, viewable & clearable in Settings.
+  - Temporarily **Pause / Resume** individual paired clients (`devices.json` `suspended` flag → `403 device_suspended`) without revoking their credentials.
+
+### Fixed
+- Fixed Windows `cmd.exe` UTF-8 output on non-CJK Windows locales (e.g. en-US CP437 CI runners) by switching the headless console to CP 65001 before invoking a nested `cmd.exe /D /S /C` with strict outer-cmd metacharacter escaping.
+
 ## [v0.1.0] - 2026-12-25
 
 ### Added

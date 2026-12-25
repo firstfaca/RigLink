@@ -27,9 +27,10 @@ type Client struct {
 	peer      config.PeerConfig
 	connector *transport.Connector
 
-	mu         sync.Mutex
-	route      transport.RouteResult
-	httpClient *http.Client
+	mu          sync.Mutex
+	route       transport.RouteResult
+	httpClient  *http.Client
+	onEndpoints func(endpoints []string)
 }
 
 // New constructs a Client for peer without immediately dialing.
@@ -41,6 +42,14 @@ func New(peer config.PeerConfig) (*Client, error) {
 		peer:      peer,
 		connector: transport.NewConnector(peer),
 	}, nil
+}
+
+// SetOnEndpointsUpdated registers a callback invoked whenever multi-path racing
+// or Coord lookup promotes a faster/fresher reachable endpoint list.
+func (c *Client) SetOnEndpointsUpdated(fn func(endpoints []string)) {
+	c.mu.Lock()
+	c.onEndpoints = fn
+	c.mu.Unlock()
 }
 
 // Connect resolves the staged route (lan_direct -> p2p_direct -> self-hosted relay)
@@ -68,10 +77,27 @@ func (c *Client) Connect(ctx context.Context, probeRounds int) (transport.RouteR
 		Timeout:   150 * time.Second, // covers max 120s exec_cmd plus overhead
 	}
 
+	var updatedEndpoints []string
+	var cb func([]string)
+
 	c.mu.Lock()
 	c.route = route
 	c.httpClient = hc
+	// Promote the winning direct endpoint and any fresh Coord endpoints for faster future reconnects.
+	if route.PathType == transport.PathLANDirect && route.Endpoint != "" {
+		next := promoteEndpoint(route.Endpoint, route.FreshEndpoints, c.peer.Endpoints)
+		if !stringSlicesEqual(next, c.peer.Endpoints) {
+			c.peer.Endpoints = next
+			c.connector.Peer.Endpoints = next
+			updatedEndpoints = append([]string(nil), next...)
+			cb = c.onEndpoints
+		}
+	}
 	c.mu.Unlock()
+
+	if cb != nil && len(updatedEndpoints) > 0 {
+		cb(updatedEndpoints)
+	}
 	return route, nil
 }
 
@@ -349,6 +375,191 @@ func (c *Client) JobKill(ctx context.Context, jobID string) (protocol.JobKillRes
 	var out protocol.JobKillResponse
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/jobs/kill", map[string]string{"job_id": jobID}, &out)
 	return out, err
+}
+
+// SpeedTest measures RTT/Jitter and bidirectional in-memory throughput (download & upload)
+// over the pinned-TLS channel without touching disk on either side.
+func (c *Client) SpeedTest(ctx context.Context) (protocol.SpeedTestResult, error) {
+	started := time.Now()
+	route, err := c.Connect(ctx, 5)
+	if err != nil {
+		return protocol.SpeedTestResult{}, err
+	}
+	hc, err := c.streamHTTPClient(ctx)
+	if err != nil {
+		return protocol.SpeedTestResult{}, err
+	}
+
+	const (
+		phaseDuration = 3 * time.Second
+		phaseMaxBytes = 64 * 1024 * 1024 // 64 MiB cap per direction
+	)
+
+	// 1. Download speedtest (host -> controller, in-memory stream).
+	dlCtx, cancelDL := context.WithTimeout(ctx, phaseDuration)
+	dlReq, err := http.NewRequestWithContext(dlCtx, http.MethodGet, fmt.Sprintf("https://riglink.peer/api/v1/net/speedtest/download?bytes=%d", phaseMaxBytes), nil)
+	if err != nil {
+		cancelDL()
+		return protocol.SpeedTestResult{}, err
+	}
+	dlReq.Header.Set("Authorization", "Bearer "+c.peer.Token)
+
+	dlStart := time.Now()
+	dlResp, dlErr := hc.Do(dlReq)
+	if dlErr != nil {
+		cancelDL()
+		return protocol.SpeedTestResult{}, fmt.Errorf("download speedtest failed: %w", dlErr)
+	}
+	if dlResp.StatusCode == http.StatusNotFound {
+		_ = dlResp.Body.Close()
+		cancelDL()
+		return protocol.SpeedTestResult{}, errors.New("remote host does not support speedtest yet (please upgrade remote riglink.exe to v0.2.0+)")
+	}
+	if dlResp.StatusCode < 200 || dlResp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(dlResp.Body, 4096))
+		_ = dlResp.Body.Close()
+		cancelDL()
+		return protocol.SpeedTestResult{}, fmt.Errorf("download speedtest HTTP %d: %s", dlResp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	dlBytes, _ := io.Copy(io.Discard, dlResp.Body)
+	_ = dlResp.Body.Close()
+	dlElapsed := time.Since(dlStart)
+	cancelDL()
+
+	dlBPS := 0.0
+	if secs := dlElapsed.Seconds(); secs > 0.001 && dlBytes > 0 {
+		dlBPS = float64(dlBytes) / secs
+	}
+
+	// 2. Upload speedtest (controller -> host, in-memory timed reader).
+	ulDeadline := time.Now().Add(phaseDuration)
+	ulReader := &timedPatternReader{
+		remaining: phaseMaxBytes,
+		deadline:  ulDeadline,
+		ctx:       ctx,
+	}
+	ulReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://riglink.peer/api/v1/net/speedtest/upload", ulReader)
+	if err != nil {
+		return protocol.SpeedTestResult{}, err
+	}
+	ulReq.Header.Set("Authorization", "Bearer "+c.peer.Token)
+	ulReq.Header.Set("Content-Type", "application/octet-stream")
+
+	ulStart := time.Now()
+	ulResp, ulErr := hc.Do(ulReq)
+	if ulErr != nil {
+		return protocol.SpeedTestResult{}, fmt.Errorf("upload speedtest failed: %w", ulErr)
+	}
+	rawUL, _ := io.ReadAll(io.LimitReader(ulResp.Body, 64<<10))
+	_ = ulResp.Body.Close()
+	ulElapsed := time.Since(ulStart)
+	if ulResp.StatusCode < 200 || ulResp.StatusCode >= 300 {
+		return protocol.SpeedTestResult{}, fmt.Errorf("upload speedtest HTTP %d: %s", ulResp.StatusCode, strings.TrimSpace(string(rawUL)))
+	}
+
+	var ulOut struct {
+		Bytes       int64   `json:"bytes"`
+		DurationMS  int64   `json:"duration_ms"`
+		BytesPerSec float64 `json:"bytes_per_sec"`
+	}
+	_ = json.Unmarshal(rawUL, &ulOut)
+	ulBytes := ulOut.Bytes
+	if ulBytes <= 0 {
+		ulBytes = ulReader.sent
+	}
+	ulBPS := ulOut.BytesPerSec
+	if ulBPS <= 0 && ulElapsed.Seconds() > 0.001 && ulBytes > 0 {
+		ulBPS = float64(ulBytes) / ulElapsed.Seconds()
+	}
+
+	return protocol.SpeedTestResult{
+		DownloadBytesPerSec: dlBPS,
+		UploadBytesPerSec:   ulBPS,
+		DownloadBytes:       dlBytes,
+		UploadBytes:         ulBytes,
+		DownloadMS:          dlElapsed.Milliseconds(),
+		UploadMS:            ulElapsed.Milliseconds(),
+		RTTMinMS:            route.MinRTTMS,
+		RTTAvgMS:            route.AvgRTTMS,
+		RTTP95MS:            route.P95RTTMS,
+		JitterMS:            route.JitterMS,
+		LossPct:             route.LossPct,
+		PathType:            route.PathType,
+		Endpoint:            route.Endpoint,
+		DurationMS:          time.Since(started).Milliseconds(),
+	}, nil
+}
+
+var clientSpeedChunk = func() []byte {
+	buf := make([]byte, 64*1024)
+	var x uint32 = 0x7F4A7C15
+	for i := range buf {
+		x ^= x << 13
+		x ^= x >> 17
+		x ^= x << 5
+		buf[i] = byte(x)
+	}
+	return buf
+}()
+
+type timedPatternReader struct {
+	remaining int64
+	sent      int64
+	deadline  time.Time
+	ctx       context.Context
+}
+
+func (r *timedPatternReader) Read(p []byte) (int, error) {
+	if r.remaining <= 0 || time.Now().After(r.deadline) {
+		return 0, io.EOF
+	}
+	if r.ctx != nil && r.ctx.Err() != nil {
+		return 0, r.ctx.Err()
+	}
+	n := len(p)
+	if int64(n) > r.remaining {
+		n = int(r.remaining)
+	}
+	copied := 0
+	for copied < n {
+		c := copy(p[copied:n], clientSpeedChunk)
+		copied += c
+	}
+	r.remaining -= int64(copied)
+	r.sent += int64(copied)
+	return copied, nil
+}
+
+func promoteEndpoint(winner string, groups ...[]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(ep string) {
+		ep = strings.TrimSpace(ep)
+		if ep == "" || seen[ep] {
+			return
+		}
+		seen[ep] = true
+		out = append(out, ep)
+	}
+	add(winner)
+	for _, g := range groups {
+		for _, ep := range g {
+			add(ep)
+		}
+	}
+	return out
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // SmokeStep reports the result of one step in the read-only end-to-end smoke test.

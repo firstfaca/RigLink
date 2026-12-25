@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"riglink/internal/audit"
 	"riglink/internal/config"
 	"riglink/internal/discovery"
 	"riglink/internal/execengine"
@@ -102,6 +103,8 @@ func StartRuntime(layout paths.Layout, onLog func(string)) (*Runtime, error) {
 		}
 	}
 
+	auditLog := audit.NewLogger(layout.AuditFile())
+
 	hostSrv := &HostServer{
 		Cfg:        cfg,
 		Cert:       cert,
@@ -112,6 +115,7 @@ func StartRuntime(layout paths.Layout, onLog func(string)) (*Runtime, error) {
 		Engine:     engine,
 		Scheduler:  sched,
 		SysInfo:    collector,
+		Audit:      auditLog,
 		ListenPort: actualPort,
 	}
 

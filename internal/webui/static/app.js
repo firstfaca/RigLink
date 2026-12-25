@@ -6,6 +6,9 @@ let state = {
   update: null,
   workstation: null,
   jobs: null,
+  auditEntries: null,
+  peerStatuses: {},
+  speedTest: null,
   probedFP: "",
   currentLogJobID: "",
   lastDiagPrompt: "",
@@ -19,9 +22,82 @@ const txState = {
   pollTimer: null,
   lastActiveCount: 0,
   lastTransferPayload: null,
-  local: { path: "", parent: "", history: [], entries: [], selected: new Set() },
-  remote: { path: "", parent: "", history: [], entries: [], selected: new Set() },
+  dragSide: "",
+  local: { path: "", parent: "", history: [], entries: [], selected: new Set(), filter: "", sortKey: "name", sortDir: 1 },
+  remote: { path: "", parent: "", history: [], entries: [], selected: new Set(), filter: "", sortKey: "name", sortDir: 1 },
 };
+
+// Custom modal promise controller
+let modalResolve = null;
+
+function openModal({ title, badge, badgeClass, bodyHTML, inputValue, inputPlaceholder, okText, okDanger, focusCancel }) {
+  return new Promise((resolve) => {
+    modalResolve = resolve;
+    document.getElementById("modal-title").textContent = title || t("modal_confirm");
+    const badgeEl = document.getElementById("modal-badge");
+    if (badge) {
+      badgeEl.textContent = badge;
+      badgeEl.className = "tag " + (badgeClass || "tag-muted");
+      badgeEl.classList.remove("hidden");
+    } else {
+      badgeEl.classList.add("hidden");
+    }
+    document.getElementById("modal-body").innerHTML = bodyHTML || "";
+    const inpWrap = document.getElementById("modal-input-wrap");
+    const inp = document.getElementById("modal-input");
+    if (inputValue !== undefined) {
+      inpWrap.classList.remove("hidden");
+      inp.value = inputValue;
+      inp.placeholder = inputPlaceholder || "";
+    } else {
+      inpWrap.classList.add("hidden");
+      inp.value = "";
+    }
+    const btnCancel = document.getElementById("modal-btn-cancel");
+    const btnOk = document.getElementById("modal-btn-ok");
+    btnCancel.textContent = t("modal_cancel");
+    btnOk.textContent = okText || t("modal_confirm");
+    btnOk.className = (okDanger ? "btn-danger" : "btn-primary") + " btn-sm";
+
+    document.getElementById("modal-backdrop").classList.remove("hidden");
+    setTimeout(() => {
+      if (inputValue !== undefined) {
+        inp.focus();
+        inp.select();
+      } else if (focusCancel) {
+        btnCancel.focus();
+      } else {
+        btnOk.focus();
+      }
+    }, 10);
+  });
+}
+
+function closeModal(val) {
+  document.getElementById("modal-backdrop").classList.add("hidden");
+  const r = modalResolve;
+  modalResolve = null;
+  if (r) r(val);
+}
+
+function confirmModal() {
+  const inpWrap = document.getElementById("modal-input-wrap");
+  if (!inpWrap.classList.contains("hidden")) {
+    closeModal(document.getElementById("modal-input").value);
+  } else {
+    closeModal(true);
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeCtxMenu();
+    if (modalResolve) closeModal(null);
+  } else if (e.key === "Enter" && modalResolve && !document.getElementById("modal-input-wrap").classList.contains("hidden")) {
+    e.preventDefault();
+    confirmModal();
+  }
+});
 
 async function api(path, options = {}) {
   const headers = Object.assign(
@@ -94,6 +170,8 @@ async function setLanguage(lang, persist = true) {
   renderUpdateState();
   if (state.workstation) renderWorkstationDynamic(state.workstation);
   if (state.jobs) renderJobsDynamic(state.jobs);
+  if (state.auditEntries) renderAuditLogs(state.auditEntries);
+  if (state.speedTest) renderSpeedTestCard(state.speedTest);
   if (txState.initialized) {
     renderTxRows("local");
     renderTxRows("remote");
@@ -123,6 +201,7 @@ function switchTab(tab) {
   } else if (tab === "security") {
     refreshHostState(true);
     refreshUpdateState();
+    refreshAuditLogs();
   } else if (tab === "mcp") {
     loadOverview();
   }
@@ -176,11 +255,26 @@ function renderOverviewDynamic() {
   const peerCount = document.getElementById("nav-peer-count");
   const strip = document.getElementById("saved-peer-strip");
   const mcpTag = document.getElementById("mcp-status-tag");
+  const peers = data.peers || [];
+
+  // Sync desktop preferences controls
+  if (data.prefs) {
+    const closeSel = document.getElementById("pref-close-action");
+    if (closeSel) closeSel.value = data.prefs.close_action || "tray";
+    const asChk = document.getElementById("pref-autostart-host");
+    if (asChk) asChk.checked = !!data.prefs.autostart_host;
+    const asWrap = document.getElementById("pref-autostart-wrap");
+    if (asWrap && data.autostart_supported === false) asWrap.classList.add("hidden");
+    const conflictSel = document.getElementById("tx-conflict-select");
+    if (conflictSel && data.prefs.transfer_conflict) conflictSel.value = data.prefs.transfer_conflict;
+  }
 
   if (data.peer && data.peer.paired) {
-    peerCount.textContent = "1/1";
+    const totalPeers = Math.max(1, peers.length);
+    peerCount.textContent = `1/${totalPeers}`;
     peerCount.classList.add("ok");
-    mcpTag.textContent = t("mcp_status_ready", { host: data.peer.host_name });
+    const displayHost = data.peer.display || data.peer.host_name;
+    mcpTag.textContent = t("mcp_status_ready", { host: displayHost });
     mcpTag.className = "tag tag-green";
 
     const primaryEP = (data.peer.endpoints && data.peer.endpoints[0]) || "";
@@ -192,7 +286,8 @@ function renderOverviewDynamic() {
           </div>
           <div>
             <div class="peer-name">
-              <span>${esc(data.peer.host_name)}</span>
+              <span>${esc(displayHost)}</span>
+              ${data.peer.alias ? `<span class="muted-inline mono">(${esc(data.peer.host_name)})</span>` : ""}
               <span class="tag tag-green">${esc(t("peer_tls_pinned"))}</span>
             </div>
             <div class="peer-sub">${esc(t("peer_fp_sub", { id: data.peer.device_id, fp: data.peer.cert_short }))}${primaryEP ? " · " + esc(primaryEP) : ""}</div>
@@ -202,11 +297,12 @@ function renderOverviewDynamic() {
           <button class="btn-primary btn-xs" onclick="switchTab('workstation')">${esc(t("btn_enter_ws"))}</button>
           <button class="btn-outline btn-xs" onclick="switchTab('transfer')">${esc(t("btn_open_transfer"))}</button>
           <button class="btn-outline btn-xs" onclick="switchTab('linkcheck'); runLinkCheck(false);">${esc(t("btn_speed_test"))}</button>
+          <button class="btn-ghost btn-xs" onclick="renamePeerAliasByID('${esc(data.peer.id || data.peer.device_id)}')">${esc(t("btn_alias_peer"))}</button>
           <button class="btn-ghost btn-xs" onclick="unpairPeer()">${esc(t("btn_unpair"))}</button>
         </div>
       </div>
     `;
-    setFooter(t("footer_paired", { host: data.peer.host_name }), "green");
+    setFooter(t("footer_paired", { host: displayHost }), "green");
   } else {
     peerCount.textContent = "0/1";
     peerCount.classList.remove("ok");
@@ -216,8 +312,104 @@ function renderOverviewDynamic() {
     setFooter(t("footer_ready"));
   }
 
+  renderPeersBook(peers);
+
   document.getElementById("mcp-json").textContent = data.mcp_json || "";
   document.getElementById("mcp-exe-path").textContent = data.exe_path || "";
+}
+
+function renderPeersBook(peers) {
+  const bar = document.getElementById("peers-book-bar");
+  if (!bar) return;
+  if (!peers || peers.length <= 1) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  bar.classList.remove("hidden");
+  bar.innerHTML = `
+    <div class="peers-book-head">
+      <span>${esc(t("peers_book_title", { n: peers.length }))}</span>
+      <button class="btn-ghost btn-xs" onclick="probeAllPeers()">${esc(t("btn_probe_all"))}</button>
+    </div>
+    <div class="peers-book-list">
+      ${peers.map((p) => {
+        const st = state.peerStatuses[p.id];
+        const dotCls = st ? (st.online ? "green" : "rose") : (p.active ? "amber" : "");
+        const rttTxt = st && st.online && st.rtt_ms ? ` · ${st.rtt_ms.toFixed(1)}ms` : "";
+        return `
+          <div class="peer-book-chip ${p.active ? "active" : ""}">
+            <span class="dot ${dotCls}"></span>
+            <strong>${esc(p.display || p.host_name)}</strong>
+            <span class="muted-inline mono">${esc(p.cert_short)}${esc(rttTxt)}</span>
+            ${p.active
+              ? `<span class="tag tag-green">${esc(t("peer_active_tag"))}</span>`
+              : `<button class="btn-outline btn-xs" onclick="activatePeerByID('${esc(p.id)}')">${esc(t("btn_switch_peer"))}</button>`}
+            <button class="btn-ghost btn-xs" onclick="renamePeerAliasByID('${esc(p.id)}')">${esc(t("btn_alias_peer"))}</button>
+            ${!p.active ? `<button class="btn-ghost btn-xs" onclick="removeSavedPeer('${esc(p.id)}')">${esc(t("btn_remove_peer"))}</button>` : ""}
+          </div>
+        `;
+      }).join("")}
+    </div>
+  `;
+}
+
+async function activatePeerByID(id) {
+  const peer = (state.overview?.peers || []).find((p) => p.id === id);
+  const display = peer ? (peer.display || peer.host_name) : id;
+  try {
+    await api("/ui/api/peers/activate", { method: "POST", body: JSON.stringify({ id }) });
+    txState.initialized = false;
+    txState.remote.path = "";
+    state.workstation = null;
+    state.jobs = null;
+    toast(t("toast_peer_switched", { host: display }));
+    await loadOverview();
+  } catch (e) {
+    toast(t("toast_op_fail", { err: e.message }));
+  }
+}
+
+async function renamePeerAliasByID(id) {
+  const peer = (state.overview?.peers || []).find((p) => p.id === id) || state.overview?.peer;
+  const hostName = peer?.host_name || id;
+  const currentAlias = peer?.alias || "";
+  const val = await openModal({
+    title: t("modal_alias_title"),
+    bodyHTML: esc(t("modal_alias_desc", { host: hostName })),
+    inputValue: currentAlias,
+    inputPlaceholder: hostName,
+    okText: t("modal_confirm"),
+  });
+  if (val === null) return;
+  try {
+    await api("/ui/api/peers/rename", { method: "POST", body: JSON.stringify({ id, alias: val.trim() }) });
+    toast(t("toast_peer_aliased"));
+    await loadOverview();
+  } catch (e) {
+    toast(t("toast_op_fail", { err: e.message }));
+  }
+}
+
+async function removeSavedPeer(id) {
+  try {
+    await api("/ui/api/peers/remove", { method: "POST", body: JSON.stringify({ id }) });
+    await loadOverview();
+  } catch (e) {
+    toast(t("toast_op_fail", { err: e.message }));
+  }
+}
+
+async function probeAllPeers() {
+  try {
+    const d = await api("/ui/api/peers/probe-all", { method: "POST" });
+    for (const s of d.statuses || []) {
+      state.peerStatuses[s.id] = s;
+    }
+    renderPeersBook(state.overview?.peers || []);
+  } catch (e) {
+    toast(t("toast_op_fail", { err: e.message }));
+  }
 }
 
 async function refreshHostState(populateForm = false) {
@@ -284,10 +476,16 @@ function renderHostDynamic(populateForm = false) {
     ? devs.map((dev) => `
         <div class="list-row">
           <div>
-            <strong>${esc(dev.device_name)}</strong>
+            <div class="row-gap">
+              <strong>${esc(dev.device_name)}</strong>
+              ${dev.suspended ? `<span class="tag tag-amber">${esc(t("tag_suspended"))}</span>` : ""}
+            </div>
             <div class="muted-inline mono">${esc(dev.client_id)} · ${esc((dev.paired_at || "").slice(0, 16).replace("T", " "))}</div>
           </div>
-          <button class="btn-danger btn-xs" onclick="revokeDevice('${esc(dev.client_id)}')">${esc(t("btn_revoke"))}</button>
+          <div class="row-gap">
+            <button class="btn-outline btn-xs" onclick="toggleSuspendDevice('${esc(dev.client_id)}', ${!dev.suspended})">${esc(dev.suspended ? t("btn_unsuspend") : t("btn_suspend"))}</button>
+            <button class="btn-danger btn-xs" onclick="revokeDevice('${esc(dev.client_id)}')">${esc(t("btn_revoke"))}</button>
+          </div>
         </div>
       `).join("")
     : `<div class="empty-inline">${esc(t("sec_devices_empty"))}</div>`;
@@ -404,6 +602,37 @@ async function saveAutoUpdatePref(enabled) {
   try {
     await api("/ui/api/prefs", { method: "POST", body: JSON.stringify({ auto_check_updates: !!enabled }) });
     if (state.update) state.update.auto_check_updates = !!enabled;
+  } catch (e) {
+    toast(t("toast_op_fail", { err: e.message }));
+  }
+}
+
+async function saveCloseActionPref(action) {
+  try {
+    const p = await api("/ui/api/prefs", { method: "POST", body: JSON.stringify({ close_action: action }) });
+    if (state.overview) state.overview.prefs = p;
+    toast(t("toast_pref_saved"));
+  } catch (e) {
+    toast(t("toast_op_fail", { err: e.message }));
+  }
+}
+
+async function saveAutoStartPref(enabled) {
+  try {
+    const p = await api("/ui/api/prefs", { method: "POST", body: JSON.stringify({ autostart_host: !!enabled }) });
+    if (state.overview) state.overview.prefs = p;
+    toast(t("toast_pref_saved"));
+  } catch (e) {
+    const chk = document.getElementById("pref-autostart-host");
+    if (chk) chk.checked = !enabled;
+    toast(t("toast_op_fail", { err: e.message }));
+  }
+}
+
+async function saveConflictPref(mode) {
+  try {
+    const p = await api("/ui/api/prefs", { method: "POST", body: JSON.stringify({ transfer_conflict: mode }) });
+    if (state.overview) state.overview.prefs = p;
   } catch (e) {
     toast(t("toast_op_fail", { err: e.message }));
   }
@@ -665,7 +894,14 @@ async function connectAndPair() {
 }
 
 async function unpairPeer() {
-  if (!confirm(t("confirm_unpair"))) return;
+  const ok = await openModal({
+    title: t("btn_unpair"),
+    bodyHTML: esc(t("confirm_unpair")),
+    okText: t("btn_unpair"),
+    okDanger: true,
+    focusCancel: true,
+  });
+  if (!ok) return;
   await api("/ui/api/peer", { method: "DELETE" });
   toast(t("toast_unpaired"));
   loadOverview();
@@ -896,7 +1132,7 @@ async function runLinkCheck(smoke) {
     out.innerHTML = `
       <div class="kpi-grid">
         <div class="kpi"><div class="kpi-k">${esc(t("lc_kpi_path"))}</div><div class="kpi-v">${d.connect_error ? `<span class="tag tag-rose">${esc(t("lc_unreachable"))}</span>` : `<span class="tag tag-green">${esc(route.path_type)}</span>`}</div></div>
-        <div class="kpi"><div class="kpi-k">${esc(t("lc_kpi_rtt"))}</div><div class="kpi-v mono">${d.connect_error ? "-" : `${route.avg_rtt_ms.toFixed(1)} ms · ${route.loss_pct.toFixed(0)}%`}</div></div>
+        <div class="kpi"><div class="kpi-k">${esc(t("lc_kpi_rtt"))}</div><div class="kpi-v mono">${d.connect_error ? "-" : `${route.avg_rtt_ms.toFixed(1)} ms · ±${(route.jitter_ms || 0).toFixed(1)} ms · ${route.loss_pct.toFixed(0)}%`}</div></div>
         <div class="kpi"><div class="kpi-k">${esc(t("lc_kpi_tls"))}</div><div class="kpi-v">${d.tls_verified ? `<span class="tag tag-green">${esc(t("lc_tls_locked"))}</span> <span class="mono">${esc(d.cert_short)}</span>` : `<span class="tag tag-rose">${esc(t("lc_tls_fail"))}</span>`}</div></div>
         <div class="kpi"><div class="kpi-k">${esc(t("lc_kpi_auth"))}</div><div class="kpi-v">${d.auth_ok ? `<span class="tag tag-green">${esc(t("lc_auth_ok"))}</span>` : `<span class="tag tag-rose">${esc(t("lc_auth_fail"))}</span>`}</div></div>
       </div>
@@ -910,6 +1146,59 @@ async function runLinkCheck(smoke) {
     out.innerHTML = `<div class="strip-err">${esc(e.message)}</div>`;
     setFooter(t("footer_lc_fail"), "rose");
   }
+}
+
+async function runLinkSpeedTest() {
+  const card = document.getElementById("lc-speed-card");
+  const btn = document.getElementById("btn-lc-speed");
+  card.classList.remove("hidden");
+  card.innerHTML = `<div class="empty-inline">${esc(t("lc_speed_running"))}</div>`;
+  if (btn) btn.disabled = true;
+  setFooter(t("lc_speed_running"), "amber");
+  try {
+    const res = await api("/ui/api/link-speedtest", { method: "POST" });
+    state.speedTest = res;
+    renderSpeedTestCard(res);
+    setFooter(`${fmtSpeed(res.download_bytes_per_sec)} ↓ · ${fmtSpeed(res.upload_bytes_per_sec)} ↑`, "green");
+  } catch (e) {
+    card.innerHTML = `<div class="strip-err">${esc(e.message)}</div>`;
+    setFooter(t("footer_lc_fail"), "rose");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderSpeedTestCard(res) {
+  const card = document.getElementById("lc-speed-card");
+  if (!card || !res) return;
+  card.classList.remove("hidden");
+  card.innerHTML = `
+    <div class="card-top">
+      <div class="card-title-row">
+        <h2>${esc(t("lc_speed_title"))}</h2>
+        <span class="tag tag-green">${esc(res.path_type || "-")}</span>
+      </div>
+      <span class="mono muted-inline">${esc(res.endpoint || "")}</span>
+    </div>
+    <div class="speed-grid mt-10">
+      <div class="speed-tile">
+        <div class="speed-tile-k"><span>${esc(t("lc_speed_dl"))}</span><span>↓</span></div>
+        <div class="speed-tile-v">${esc(fmtSpeed(res.download_bytes_per_sec))}</div>
+        <div class="speed-tile-sub">${esc(fmtBytes(res.download_bytes))} · ${(res.download_ms / 1000).toFixed(2)}s</div>
+      </div>
+      <div class="speed-tile">
+        <div class="speed-tile-k"><span>${esc(t("lc_speed_ul"))}</span><span>↑</span></div>
+        <div class="speed-tile-v">${esc(fmtSpeed(res.upload_bytes_per_sec))}</div>
+        <div class="speed-tile-sub">${esc(fmtBytes(res.upload_bytes))} · ${(res.upload_ms / 1000).toFixed(2)}s</div>
+      </div>
+    </div>
+    <div class="chip-wrap mt-8">
+      <span class="chip"><b>Min RTT</b><span class="mono">${(res.rtt_min_ms || 0).toFixed(1)} ms</span></span>
+      <span class="chip"><b>Avg RTT</b><span class="mono">${(res.rtt_avg_ms || 0).toFixed(1)} ms</span></span>
+      <span class="chip"><b>P95 RTT</b><span class="mono">${(res.rtt_p95_ms || 0).toFixed(1)} ms</span></span>
+      <span class="chip"><b>${esc(t("lc_jitter", { ms: (res.jitter_ms || 0).toFixed(1) }))}</b></span>
+    </div>
+  `;
 }
 
 function copyQuickDiag() {
@@ -949,11 +1238,74 @@ async function saveHostConfig(restart) {
 }
 
 async function revokeDevice(clientID) {
-  if (!confirm(t("confirm_revoke", { id: clientID }))) return;
+  const ok = await openModal({
+    title: t("btn_revoke"),
+    bodyHTML: esc(t("confirm_revoke", { id: clientID })),
+    okText: t("btn_revoke"),
+    okDanger: true,
+    focusCancel: true,
+  });
+  if (!ok) return;
   try {
     await api("/ui/api/host/devices/revoke", { method: "POST", body: JSON.stringify({ client_id: clientID }) });
     toast(t("toast_revoked"));
     refreshHostState(false);
+    refreshAuditLogs();
+  } catch (e) {
+    toast(t("toast_op_fail", { err: e.message }));
+  }
+}
+
+async function toggleSuspendDevice(clientID, suspended) {
+  try {
+    await api("/ui/api/host/devices/suspend", { method: "POST", body: JSON.stringify({ client_id: clientID, suspended }) });
+    toast(suspended ? t("toast_suspended") : t("toast_unsuspended"));
+    refreshHostState(false);
+    refreshAuditLogs();
+  } catch (e) {
+    toast(t("toast_op_fail", { err: e.message }));
+  }
+}
+
+async function refreshAuditLogs() {
+  try {
+    const d = await api("/ui/api/host/audit?limit=50");
+    state.auditEntries = d.entries || [];
+    renderAuditLogs(state.auditEntries);
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+function renderAuditLogs(entries) {
+  const box = document.getElementById("sec-audit-list");
+  if (!box) return;
+  if (!entries || !entries.length) {
+    box.innerHTML = `<div class="empty-inline">${esc(t("sec_audit_empty"))}</div>`;
+    return;
+  }
+  box.innerHTML = entries.map((e) => {
+    const ts = (e.time || "").slice(11, 19);
+    const who = e.client_name || e.client_id || "host";
+    return `
+      <div class="audit-row" title="${esc(e.detail || "")}">
+        <div class="audit-main">
+          <span class="dot ${e.ok ? "green" : "rose"}"></span>
+          <span class="mono muted-inline">${esc(ts)}</span>
+          <span class="tag tag-muted">${esc(e.action)}</span>
+          <span class="audit-target">${esc(e.target || e.detail || "")}</span>
+        </div>
+        <span class="muted-inline">${esc(who)}</span>
+      </div>
+    `;
+  }).join("");
+}
+
+async function clearAuditLogs() {
+  try {
+    await api("/ui/api/host/audit", { method: "DELETE" });
+    state.auditEntries = [];
+    renderAuditLogs([]);
   } catch (e) {
     toast(t("toast_op_fail", { err: e.message }));
   }
@@ -975,6 +1327,16 @@ function fmtBytes(n) {
   return v.toFixed(i === 0 ? 0 : 2) + " " + units[i];
 }
 
+// Pure byte-based speed formatter scaling down cleanly: GB/s -> MB/s -> KB/s -> B/s.
+function fmtSpeed(bytesPerSec) {
+  const v = Number(bytesPerSec) || 0;
+  if (v <= 0) return "";
+  if (v >= 1024 * 1024 * 1024) return (v / (1024 * 1024 * 1024)).toFixed(2) + " GB/s";
+  if (v >= 1024 * 1024) return (v / (1024 * 1024)).toFixed(2) + " MB/s";
+  if (v >= 1024) return (v / 1024).toFixed(1) + " KB/s";
+  return Math.round(v) + " B/s";
+}
+
 function fmtDate(iso) {
   if (!iso) return "-";
   const d = new Date(iso);
@@ -985,7 +1347,7 @@ function fmtDate(iso) {
 
 async function initTransferTab() {
   document.getElementById("tx-local-name").textContent = state.overview?.local_hostname || t("tx_local");
-  document.getElementById("tx-remote-name").textContent = state.overview?.peer?.host_name || t("tx_unconnected");
+  document.getElementById("tx-remote-name").textContent = state.overview?.peer?.display || state.overview?.peer?.host_name || t("tx_unconnected");
 
   await Promise.all([
     loadSideRoots("local"),
@@ -1061,7 +1423,13 @@ function txRefresh(side) {
 async function txMkdir(side) {
   const base = txState[side].path;
   if (!base) return toast(t("toast_need_dir"));
-  const name = prompt(t("prompt_mkdir", { base }));
+  const name = await openModal({
+    title: t("modal_mkdir_title"),
+    bodyHTML: esc(t("prompt_mkdir", { base })),
+    inputValue: "",
+    inputPlaceholder: "new_folder",
+    okText: t("modal_confirm"),
+  });
   if (!name || !name.trim()) return;
   const full = base.replace(/[\\/]+$/, "") + "\\" + name.trim();
   try {
@@ -1074,20 +1442,69 @@ async function txMkdir(side) {
   }
 }
 
+function txSetFilter(side, q) {
+  txState[side].filter = (q || "").trim().toLowerCase();
+  renderTxRows(side);
+}
+
+function txSetSort(side, key) {
+  const st = txState[side];
+  if (st.sortKey === key) st.sortDir = -st.sortDir;
+  else {
+    st.sortKey = key;
+    st.sortDir = key === "date" || key === "size" ? -1 : 1;
+  }
+  renderTxRows(side);
+}
+
+function getVisibleEntries(side) {
+  const st = txState[side];
+  let list = st.entries.map((e, origIdx) => ({ e, origIdx }));
+  if (st.filter) {
+    list = list.filter(({ e }) => (e.name || "").toLowerCase().includes(st.filter));
+  }
+  const dir = st.sortDir || 1;
+  list.sort((a, b) => {
+    const aDir = a.e.type === "dir";
+    const bDir = b.e.type === "dir";
+    if (aDir !== bDir) return aDir ? -1 : 1;
+    switch (st.sortKey) {
+      case "date":
+        return ((new Date(a.e.mod_time).getTime() || 0) - (new Date(b.e.mod_time).getTime() || 0)) * dir;
+      case "size":
+        return ((a.e.size || 0) - (b.e.size || 0)) * dir;
+      case "type":
+        return (a.e.ext || "").localeCompare(b.e.ext || "") * dir;
+      default:
+        return (a.e.name || "").toLowerCase().localeCompare((b.e.name || "").toLowerCase()) * dir;
+    }
+  });
+  return list;
+}
+
 function renderTxRows(side) {
   const st = txState[side];
+  ["name", "date", "type", "size"].forEach((k) => {
+    const ind = document.getElementById(`sort-${side}-${k}`);
+    if (ind) ind.textContent = st.sortKey === k ? (st.sortDir > 0 ? "▲" : "▼") : "";
+  });
+
   const rows = document.getElementById(`tx-${side}-rows`);
-  if (!st.entries.length) {
+  const visible = getVisibleEntries(side);
+  if (!visible.length) {
     rows.innerHTML = `<div class="empty-inline" style="padding:18px;text-align:center">${esc(t("tx_empty_dir"))}</div>`;
     return;
   }
-  rows.innerHTML = st.entries.map((e, idx) => {
+  rows.innerHTML = visible.map(({ e, origIdx }) => {
     const isDir = e.type === "dir";
     const checked = st.selected.has(e.path);
     return `
-      <div class="tx-row ${checked ? "selected" : ""}" data-idx="${idx}" ondblclick="txRowDblClick('${side}', ${idx})">
+      <div class="tx-row ${checked ? "selected" : ""}" data-idx="${origIdx}" draggable="true"
+           ondragstart="txDragStart(event,'${side}',${origIdx})"
+           ondblclick="txRowDblClick('${side}', ${origIdx})"
+           oncontextmenu="openTxContextMenu(event,'${side}',${origIdx})">
         <label class="tx-chk" onclick="event.stopPropagation()">
-          <input type="checkbox" ${checked ? "checked" : ""} onchange="txToggleOne('${side}', ${idx}, this.checked)" />
+          <input type="checkbox" ${checked ? "checked" : ""} onchange="txToggleOne('${side}', ${origIdx}, this.checked)" />
         </label>
         <div class="tx-col-name" title="${esc(e.name)}">
           ${isDir ? SVG_FOLDER : SVG_FILE}
@@ -1099,6 +1516,186 @@ function renderTxRows(side) {
       </div>
     `;
   }).join("");
+}
+
+// --- Drag & Drop between Local and Remote panes ---
+function txDragStart(ev, side, idx) {
+  const st = txState[side];
+  const e = st.entries[idx];
+  if (e && !st.selected.has(e.path)) {
+    st.selected.clear();
+    st.selected.add(e.path);
+    renderTxRows(side);
+    updateSendButtons();
+  }
+  txState.dragSide = side;
+  try { ev.dataTransfer.setData("text/plain", side); } catch {}
+}
+
+function txDragOver(ev, targetSide) {
+  if (!txState.dragSide || txState.dragSide === targetSide) return;
+  ev.preventDefault();
+  document.getElementById(`tx-${targetSide}-rows`)?.classList.add("drag-target");
+}
+
+function txDragLeave(ev, targetSide) {
+  document.getElementById(`tx-${targetSide}-rows`)?.classList.remove("drag-target");
+}
+
+function txDrop(ev, targetSide) {
+  ev.preventDefault();
+  document.getElementById(`tx-${targetSide}-rows`)?.classList.remove("drag-target");
+  const fromSide = txState.dragSide;
+  txState.dragSide = "";
+  if (!fromSide || fromSide === targetSide) return;
+  startSelectedTransfer(fromSide === "local" ? "upload" : "download");
+}
+
+// --- Right-Click Context Menu & Safe Confirm Delete ---
+let ctxTargetPath = "";
+
+function closeCtxMenu() {
+  const m = document.getElementById("ctx-menu");
+  if (m) m.classList.add("hidden");
+}
+
+function ctxCopyPath() {
+  closeCtxMenu();
+  copyStr(ctxTargetPath, t("toast_copied"));
+}
+
+function ctxRevealLocal() {
+  closeCtxMenu();
+  if (ctxTargetPath) txRevealLocal(ctxTargetPath);
+}
+
+document.addEventListener("click", () => closeCtxMenu());
+
+function openTxContextMenu(ev, side, idx) {
+  ev.preventDefault();
+  ev.stopPropagation();
+
+  const st = txState[side];
+  const entry = st.entries[idx];
+  if (!entry) return;
+  ctxTargetPath = entry.path;
+
+  // If right-clicked item isn't part of current selection, select just this item.
+  if (!st.selected.has(entry.path)) {
+    st.selected.clear();
+    st.selected.add(entry.path);
+    document.getElementById(`tx-${side}-all`).checked = st.entries.length > 0 && st.selected.size === st.entries.length;
+    renderTxRows(side);
+    updateSendButtons();
+  }
+
+  const selectedEntries = st.entries.filter((e) => st.selected.has(e.path));
+  const count = selectedEntries.length;
+  const isLocal = side === "local";
+  const direction = isLocal ? "upload" : "download";
+  const sendLbl = isLocal
+    ? (count > 1 ? t("ctx_send_up_n", { n: count }) : t("ctx_send_up"))
+    : (count > 1 ? t("ctx_send_down_n", { n: count }) : t("ctx_send_down"));
+  const delLbl = isLocal
+    ? (count > 1 ? t("ctx_delete_local_n", { n: count }) : t("ctx_delete_local"))
+    : (count > 1 ? t("ctx_delete_remote_n", { n: count }) : t("ctx_delete_remote"));
+
+  const items = [
+    `<button class="ctx-item" onclick="closeCtxMenu(); startSelectedTransfer('${direction}')">${esc(sendLbl)}</button>`,
+  ];
+  if (count === 1) {
+    items.push(`<button class="ctx-item" onclick="closeCtxMenu(); txRenameItem('${side}', ${idx})">${esc(t("ctx_rename"))}</button>`);
+    items.push(`<button class="ctx-item" onclick="ctxCopyPath()">${esc(t("ctx_copy_path"))}</button>`);
+    if (isLocal) {
+      items.push(`<button class="ctx-item" onclick="ctxRevealLocal()">${esc(t("ctx_reveal"))}</button>`);
+    }
+  }
+  items.push(`<div class="ctx-sep"></div>`);
+  items.push(`<button class="ctx-item danger" onclick="closeCtxMenu(); txConfirmDelete('${side}')">${esc(delLbl)}</button>`);
+
+  const menu = document.getElementById("ctx-menu");
+  menu.innerHTML = items.join("");
+  menu.classList.remove("hidden");
+
+  const mw = menu.offsetWidth || 184;
+  const mh = menu.offsetHeight || 160;
+  const x = Math.min(ev.clientX, window.innerWidth - mw - 10);
+  const y = Math.min(ev.clientY, window.innerHeight - mh - 10);
+  menu.style.left = Math.max(8, x) + "px";
+  menu.style.top = Math.max(8, y) + "px";
+}
+
+async function txConfirmDelete(side) {
+  const st = txState[side];
+  const targets = st.entries.filter((e) => st.selected.has(e.path));
+  if (!targets.length) return;
+
+  const isLocal = side === "local";
+  const hasDir = targets.some((e) => e.type === "dir");
+  const preview = targets.slice(0, 6).map((e) => `<div>${e.type === "dir" ? "📁 " : "📄 "}${esc(e.name)}</div>`).join("");
+  const more = targets.length > 6 ? `<div class="muted-inline mt-6">${esc(t("modal_del_more", { n: targets.length - 6 }))}</div>` : "";
+  const desc = isLocal
+    ? t("modal_del_desc_local", { n: targets.length })
+    : t("modal_del_desc_remote", { n: targets.length });
+
+  let warns = "";
+  if (hasDir) warns += `<div class="modal-warn">${esc(t("modal_del_warn_dir"))}</div>`;
+  if (!isLocal) warns += `<div class="modal-warn">${esc(t("modal_del_warn_remote"))}</div>`;
+
+  const ok = await openModal({
+    title: t("modal_del_title"),
+    badge: isLocal ? t("tx_local") : t("tx_remote"),
+    badgeClass: isLocal ? "tag-muted" : "tag-rose",
+    bodyHTML: `<div>${esc(desc)}</div><div class="modal-file-list">${preview}${more}</div>${warns}`,
+    okText: isLocal ? t("modal_del_btn_local") : t("modal_del_btn_remote"),
+    okDanger: true,
+    focusCancel: true,
+  });
+  if (!ok) return;
+
+  try {
+    const endpoint = isLocal ? "/ui/api/local/delete" : "/ui/api/remote/fs/delete";
+    await api(endpoint, {
+      method: "POST",
+      body: JSON.stringify({ paths: targets.map((e) => e.path) }),
+    });
+    toast(isLocal ? t("toast_deleted_local", { n: targets.length }) : t("toast_deleted_remote", { n: targets.length }));
+    txRefresh(side);
+  } catch (e) {
+    toast(t("toast_op_fail", { err: e.message }));
+  }
+}
+
+async function txRenameItem(side, idx) {
+  const entry = txState[side].entries[idx];
+  if (!entry) return;
+  const newName = await openModal({
+    title: t("modal_rename_title"),
+    badge: side === "local" ? t("tx_local") : t("tx_remote"),
+    bodyHTML: esc(t("modal_rename_desc")),
+    inputValue: entry.name,
+    okText: t("modal_confirm"),
+  });
+  if (!newName || !newName.trim() || newName.trim() === entry.name) return;
+  try {
+    const endpoint = side === "local" ? "/ui/api/local/rename" : "/ui/api/remote/fs/rename";
+    await api(endpoint, {
+      method: "POST",
+      body: JSON.stringify({ src: entry.path, new_name: newName.trim() }),
+    });
+    toast(t("toast_renamed", { name: newName.trim() }));
+    txRefresh(side);
+  } catch (e) {
+    toast(t("toast_op_fail", { err: e.message }));
+  }
+}
+
+async function txRevealLocal(targetPath) {
+  try {
+    await api("/ui/api/local/reveal", { method: "POST", body: JSON.stringify({ path: targetPath }) });
+  } catch (e) {
+    toast(t("toast_op_fail", { err: e.message }));
+  }
 }
 
 function txRowDblClick(side, idx) {
@@ -1151,10 +1748,11 @@ async function startSelectedTransfer(direction) {
     .map((e) => ({ path: e.path, name: e.name }));
   if (!items.length) return;
 
+  const conflict = document.getElementById("tx-conflict-select")?.value || "overwrite";
   try {
     await api("/ui/api/transfers/start", {
       method: "POST",
-      body: JSON.stringify({ direction, target_dir: targetDir, items }),
+      body: JSON.stringify({ direction, target_dir: targetDir, conflict, items }),
     });
     st.selected.clear();
     document.getElementById(`tx-${srcSide}-all`).checked = false;
@@ -1194,9 +1792,12 @@ async function refreshTransfers() {
 function renderTransferQueue(d) {
   const tasks = d.tasks || [];
   const active = d.active_count || 0;
+  const paused = d.paused_count || 0;
 
   document.getElementById("tx-queue-summary").textContent =
-    t("tx_queue_summary", { done: d.completed_total || 0 }) + (active > 0 ? t("tx_queue_active", { n: active }) : "");
+    t("tx_queue_summary", { done: d.completed_total || 0 }) +
+    (active > 0 ? t("tx_queue_active", { n: active }) : "") +
+    (paused > 0 ? t("tx_queue_paused", { n: paused }) : "");
 
   const navBadge = document.getElementById("nav-tx-count");
   if (active > 0) {
@@ -1215,11 +1816,16 @@ function renderTransferQueue(d) {
   box.innerHTML = tasks.map((tk) => {
     const isUp = tk.direction === "upload";
     const pct = tk.bytes_total > 0 ? Math.min(100, Math.round((tk.bytes_done * 100) / tk.bytes_total)) : (tk.state === "done" ? 100 : 0);
+    const bps = tk.speed_bytes_per_sec || (tk.speed_mbps ? tk.speed_mbps * 1024 * 1024 : 0);
+    const speedLabel = fmtSpeed(bps);
     let stateHTML = "";
     if (tk.state === "done") {
-      stateHTML = `<span style="color:var(--green);font-weight:600">✓ ${esc(isUp ? t("tx_st_sent") : t("tx_st_recv"))}</span>` + (tk.speed_mbps ? `<span class="muted-inline">${tk.speed_mbps} MB/s</span>` : "");
+      const skipTxt = tk.files_skipped > 0 ? ` · ${t("tx_st_skipped", { n: tk.files_skipped })}` : "";
+      stateHTML = `<span style="color:var(--green);font-weight:600">✓ ${esc(isUp ? t("tx_st_sent") : t("tx_st_recv"))}</span>` + (speedLabel ? `<span class="muted-inline mono">${esc(speedLabel)}</span>` : "") + (skipTxt ? `<span class="muted-inline">${esc(skipTxt)}</span>` : "");
     } else if (tk.state === "running") {
-      stateHTML = `<span class="mini-bar"><i style="width:${pct}%"></i></span><span class="mono">${pct}%</span>` + (tk.speed_mbps ? `<span class="muted-inline">${tk.speed_mbps}M/s</span>` : "");
+      stateHTML = `<span class="mini-bar"><i style="width:${pct}%"></i></span><span class="mono">${pct}%</span>` + (speedLabel ? `<span class="muted-inline mono">${esc(speedLabel)}</span>` : "");
+    } else if (tk.state === "paused") {
+      stateHTML = `<span class="tag tag-amber">${esc(t("tx_st_paused"))}</span><span class="mono muted-inline">${pct}%</span>`;
     } else if (tk.state === "queued") {
       stateHTML = `<span class="muted-inline">${esc(t("tx_st_queued"))}</span>`;
     } else if (tk.state === "cancelled") {
@@ -1227,9 +1833,21 @@ function renderTransferQueue(d) {
     } else {
       stateHTML = `<span style="color:var(--rose)" title="${esc(tk.error || "")}">✕ ${esc(t("tx_st_failed"))}</span>`;
     }
-    const opBtn = (tk.state === "running" || tk.state === "queued")
-      ? `<button class="btn-ghost btn-xs" onclick="cancelTransfers('${esc(tk.id)}')" title="${esc(t("tx_cancel_one"))}">✕</button>`
-      : `<button class="btn-ghost btn-xs" onclick="clearTransfers('${esc(tk.id)}')" title="${esc(t("tx_remove_one"))}">🗑</button>`;
+
+    let opBtn = "";
+    if (tk.state === "running" || tk.state === "queued") {
+      opBtn = `<button class="btn-ghost btn-xs" onclick="pauseTransfers('${esc(tk.id)}')" title="${esc(t("tx_pause_one"))}">⏸</button>` +
+        `<button class="btn-ghost btn-xs" onclick="cancelTransfers('${esc(tk.id)}')" title="${esc(t("tx_cancel_one"))}">✕</button>`;
+    } else if (tk.state === "paused") {
+      opBtn = `<button class="btn-ghost btn-xs" onclick="resumeTransfers('${esc(tk.id)}')" title="${esc(t("tx_resume_one"))}">▶</button>` +
+        `<button class="btn-ghost btn-xs" onclick="cancelTransfers('${esc(tk.id)}')" title="${esc(t("tx_cancel_one"))}">✕</button>`;
+    } else if (tk.state === "failed" || tk.state === "cancelled") {
+      opBtn = `<button class="btn-ghost btn-xs" onclick="resumeTransfers('${esc(tk.id)}')" title="${esc(t("tx_retry_one"))}">↻</button>` +
+        `<button class="btn-ghost btn-xs" onclick="clearTransfers('${esc(tk.id)}')" title="${esc(t("tx_remove_one"))}">🗑</button>`;
+    } else {
+      opBtn = `<button class="btn-ghost btn-xs" onclick="clearTransfers('${esc(tk.id)}')" title="${esc(t("tx_remove_one"))}">🗑</button>`;
+    }
+
     return `
       <div class="tx-q-row">
         <div class="tq-name" title="${esc(tk.name)}">${SVG_FILE}<span>${esc(tk.name)}</span></div>
@@ -1241,6 +1859,16 @@ function renderTransferQueue(d) {
       </div>
     `;
   }).join("");
+}
+
+async function pauseTransfers(id) {
+  await api("/ui/api/transfers/pause", { method: "POST", body: JSON.stringify({ id }) });
+  refreshTransfers();
+}
+
+async function resumeTransfers(id) {
+  await api("/ui/api/transfers/resume", { method: "POST", body: JSON.stringify({ id }) });
+  refreshTransfers();
 }
 
 async function cancelTransfers(id) {

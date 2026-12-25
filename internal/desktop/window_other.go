@@ -10,7 +10,10 @@ type Options struct {
 	BaseDir       string
 	Width         uint
 	Height        uint
+	StartHidden   bool
 	IsHostRunning func() bool
+	CloseAction   func() string
+	Language      func() string
 }
 
 func Run(_ Options) error {

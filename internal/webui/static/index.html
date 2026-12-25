@@ -86,10 +86,11 @@
 
         <div id="global-warn" class="strip-warn hidden"></div>
 
-        <!-- Top Strip: Active Trusted Workstation -->
+        <!-- Top Strip: Active Trusted Workstation + Multi-Workstation Switcher -->
         <div id="saved-peer-strip" class="peer-hero-bar">
           <div class="empty-inline" data-i18n="empty_saved_peers">暂未配对工作站，在下方粘贴连接口令即可一键接入。</div>
         </div>
+        <div id="peers-book-bar" class="peers-book-bar hidden"></div>
 
         <!-- Asymmetric Workbench Grid: Left Controller Connect (Primary) + Right Local Host Panel -->
         <div class="workbench-grid">
@@ -339,15 +340,16 @@
                   <input id="tx-local-path" class="tx-addr mono" type="text" onkeydown="if(event.key==='Enter') txNavigate('local', this.value)" />
                   <select id="tx-local-presets" class="tx-preset-select" data-i18n-title="tx_presets_title" title="快捷切换目录" onchange="if(this.value) txNavigate('local', this.value); this.selectedIndex=0;"></select>
                 </div>
+                <input id="tx-local-filter" class="tx-filter" type="text" data-i18n-placeholder="tx_filter_ph" placeholder="筛选…" oninput="txSetFilter('local', this.value)" />
               </div>
               <div class="tx-table-head">
                 <label class="tx-chk"><input type="checkbox" id="tx-local-all" onchange="txToggleAll('local', this.checked)" /></label>
-                <span class="tx-col-name" data-i18n="tx_col_name">名称</span>
-                <span class="tx-col-date" data-i18n="tx_col_date">修改日期</span>
-                <span class="tx-col-type" data-i18n="tx_col_type">类型</span>
-                <span class="tx-col-size" data-i18n="tx_col_size">大小</span>
+                <span class="tx-col-name tx-sortable" onclick="txSetSort('local','name')"><span data-i18n="tx_col_name">名称</span><i class="sort-ind" id="sort-local-name"></i></span>
+                <span class="tx-col-date tx-sortable" onclick="txSetSort('local','date')"><span data-i18n="tx_col_date">修改日期</span><i class="sort-ind" id="sort-local-date"></i></span>
+                <span class="tx-col-type tx-sortable" onclick="txSetSort('local','type')"><span data-i18n="tx_col_type">类型</span><i class="sort-ind" id="sort-local-type"></i></span>
+                <span class="tx-col-size tx-sortable" onclick="txSetSort('local','size')"><span data-i18n="tx_col_size">大小</span><i class="sort-ind" id="sort-local-size"></i></span>
               </div>
-              <div id="tx-local-rows" class="tx-rows">
+              <div id="tx-local-rows" class="tx-rows" ondragover="txDragOver(event,'local')" ondragleave="txDragLeave(event,'local')" ondrop="txDrop(event,'local')">
                 <div class="empty-inline" style="padding:18px;text-align:center" data-i18n="tx_loading_local">正在加载本地目录…</div>
               </div>
             </div>
@@ -382,15 +384,16 @@
                   <input id="tx-remote-path" class="tx-addr mono" type="text" onkeydown="if(event.key==='Enter') txNavigate('remote', this.value)" />
                   <select id="tx-remote-presets" class="tx-preset-select" data-i18n-title="tx_presets_title" title="快捷切换目录" onchange="if(this.value) txNavigate('remote', this.value); this.selectedIndex=0;"></select>
                 </div>
+                <input id="tx-remote-filter" class="tx-filter" type="text" data-i18n-placeholder="tx_filter_ph" placeholder="筛选…" oninput="txSetFilter('remote', this.value)" />
               </div>
               <div class="tx-table-head">
                 <label class="tx-chk"><input type="checkbox" id="tx-remote-all" onchange="txToggleAll('remote', this.checked)" /></label>
-                <span class="tx-col-name" data-i18n="tx_col_name">名称</span>
-                <span class="tx-col-date" data-i18n="tx_col_date">修改日期</span>
-                <span class="tx-col-type" data-i18n="tx_col_type">类型</span>
-                <span class="tx-col-size" data-i18n="tx_col_size">大小</span>
+                <span class="tx-col-name tx-sortable" onclick="txSetSort('remote','name')"><span data-i18n="tx_col_name">名称</span><i class="sort-ind" id="sort-remote-name"></i></span>
+                <span class="tx-col-date tx-sortable" onclick="txSetSort('remote','date')"><span data-i18n="tx_col_date">修改日期</span><i class="sort-ind" id="sort-remote-date"></i></span>
+                <span class="tx-col-type tx-sortable" onclick="txSetSort('remote','type')"><span data-i18n="tx_col_type">类型</span><i class="sort-ind" id="sort-remote-type"></i></span>
+                <span class="tx-col-size tx-sortable" onclick="txSetSort('remote','size')"><span data-i18n="tx_col_size">大小</span><i class="sort-ind" id="sort-remote-size"></i></span>
               </div>
-              <div id="tx-remote-rows" class="tx-rows">
+              <div id="tx-remote-rows" class="tx-rows" ondragover="txDragOver(event,'remote')" ondragleave="txDragLeave(event,'remote')" ondrop="txDrop(event,'remote')">
                 <div class="empty-inline" style="padding:18px;text-align:center" data-i18n="tx_waiting_remote">等待连接远端工作站…</div>
               </div>
             </div>
@@ -405,6 +408,13 @@
               <span class="muted-inline" id="tx-queue-summary">已传输 0 个任务</span>
             </div>
             <div class="row-gap">
+              <select id="tx-conflict-select" class="input input-xs" onchange="saveConflictPref(this.value)" data-i18n-title="tx_conflict_title" title="同名文件处理策略">
+                <option value="overwrite" data-i18n="tx_conflict_overwrite">同名：覆盖</option>
+                <option value="skip" data-i18n="tx_conflict_skip">同名：跳过</option>
+                <option value="rename" data-i18n="tx_conflict_rename">同名：自动重命名</option>
+              </select>
+              <button class="btn-ghost btn-xs" onclick="pauseTransfers('all')" data-i18n="tx_pause_all">⏸ 全部暂停</button>
+              <button class="btn-ghost btn-xs" onclick="resumeTransfers('all')" data-i18n="tx_resume_all">▶ 全部继续</button>
               <button class="btn-ghost btn-xs" onclick="cancelTransfers('all')" data-i18n="tx_cancel_all">✕ 全部取消</button>
               <button class="btn-ghost btn-xs" onclick="clearTransfers('')" data-i18n="tx_clear_done">清除完结任务</button>
             </div>
@@ -432,9 +442,12 @@
           </div>
           <div class="row-gap">
             <button class="btn-outline btn-sm" onclick="runLinkCheck(false)" data-i18n="btn_lc_quick">快速检测</button>
+            <button class="btn-accent btn-sm" id="btn-lc-speed" onclick="runLinkSpeedTest()" data-i18n="btn_lc_speed">双向测速</button>
             <button class="btn-primary btn-sm" onclick="runLinkCheck(true)" data-i18n="btn_lc_smoke">检测 + 冒烟测试</button>
           </div>
         </header>
+
+        <div id="lc-speed-card" class="card compact-card hidden" style="margin-bottom:12px"></div>
 
         <div id="lc-result" class="card compact-card">
           <div class="empty-inline" data-i18n="lc_empty">点击右上角按钮开始检测当前配对链路。</div>
@@ -518,25 +531,51 @@
               </div>
             </div>
 
-            <!-- Software Updates & Preferences -->
+            <!-- Desktop Behavior, Autostart & Software Updates -->
             <div class="card compact-card" id="sec-updates-card">
               <div class="card-top">
                 <div class="card-title-row">
-                  <h2 data-i18n="upd_card_title">软件更新与偏好</h2>
+                  <h2 data-i18n="upd_card_title">桌面偏好与软件更新</h2>
                   <span class="tag tag-sky" id="upd-install-kind">绿色便携版</span>
                 </div>
-                <span class="mono muted-inline" id="upd-cur-ver">v0.1.0</span>
+                <span class="mono muted-inline" id="upd-cur-ver">v0.2.0</span>
               </div>
-              <div class="upd-status-txt mt-8" id="upd-status-txt"></div>
+
+              <div class="pref-grid mt-10">
+                <div>
+                  <div class="field-lbl" data-i18n="pref_close_lbl">点击关闭按钮（×）时</div>
+                  <select id="pref-close-action" class="input input-sm" onchange="saveCloseActionPref(this.value)">
+                    <option value="tray" data-i18n="pref_close_tray">最小化到系统托盘（保持后台运行）</option>
+                    <option value="exit" data-i18n="pref_close_exit">直接关闭程序</option>
+                  </select>
+                </div>
+              </div>
+              <div class="check-row mt-8" style="flex-wrap:wrap;gap:12px">
+                <label class="chk" id="pref-autostart-wrap"><input id="pref-autostart-host" type="checkbox" onchange="saveAutoStartPref(this.checked)" /> <span data-i18n="pref_autostart_host">开机自动启动并静默开启主机被控</span></label>
+                <label class="chk"><input id="pref-auto-update" type="checkbox" onchange="saveAutoUpdatePref(this.checked)" /> <span data-i18n="upd_auto_check">启动时自动检查 GitHub Releases 更新</span></label>
+              </div>
+
+              <div class="upd-divider"></div>
+              <div class="upd-status-txt" id="upd-status-txt"></div>
               <div class="bar-track mt-8 hidden" id="upd-progress-wrap"><div class="bar-fill" id="upd-progress-bar" style="width:0%"></div></div>
-              <div class="row-gap mt-10" style="flex-wrap:wrap">
+              <div class="row-gap mt-8" style="flex-wrap:wrap">
                 <button class="btn-outline btn-xs" id="btn-upd-check" onclick="checkForUpdates(false)" data-i18n="btn_check_update">检查更新</button>
                 <button class="btn-accent btn-xs hidden" id="btn-upd-apply" onclick="applyUpdate()" data-i18n="btn_download_update">下载并更新</button>
                 <button class="btn-primary btn-xs hidden" id="btn-upd-relaunch" onclick="relaunchApp()" data-i18n="btn_relaunch">立即重启生效</button>
                 <a class="upd-link hidden" id="upd-notes-link" target="_blank" rel="noopener" data-i18n="btn_release_notes">更新说明</a>
               </div>
-              <div class="check-row mt-10">
-                <label class="chk"><input id="pref-auto-update" type="checkbox" onchange="saveAutoUpdatePref(this.checked)" /> <span data-i18n="upd_auto_check">启动时自动检查 GitHub Releases 更新</span></label>
+            </div>
+
+            <div class="card compact-card">
+              <div class="card-top">
+                <h2 data-i18n="sec_audit_title">主机安全审计日志</h2>
+                <div class="row-gap">
+                  <button class="btn-outline btn-xs" onclick="refreshAuditLogs()" data-i18n="btn_refresh">刷新</button>
+                  <button class="btn-ghost btn-xs" onclick="clearAuditLogs()" data-i18n="btn_clear_audit">清空</button>
+                </div>
+              </div>
+              <div id="sec-audit-list" class="audit-list mt-8">
+                <div class="empty-inline" data-i18n="sec_audit_empty">暂无审计记录</div>
               </div>
             </div>
 
@@ -605,6 +644,27 @@
       </footer>
     </div>
   </div>
+  <!-- Custom Right-Click Context Menu for Transfer Panes -->
+  <div id="ctx-menu" class="ctx-menu hidden" role="menu"></div>
+
+  <!-- Custom Modal Dialog (Delete Confirmation / Rename / Input) -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" onclick="if(event.target===this) closeModal(null)">
+    <div class="modal-card" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h3 id="modal-title">确认操作</h3>
+        <span id="modal-badge" class="tag tag-muted hidden"></span>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-input-wrap" class="hidden">
+        <input id="modal-input" class="input mono mt-8" type="text" />
+      </div>
+      <div class="modal-actions">
+        <button id="modal-btn-cancel" class="btn-outline btn-sm" onclick="closeModal(null)">取消</button>
+        <button id="modal-btn-ok" class="btn-primary btn-sm" onclick="confirmModal()">确认</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/static/i18n.js"></script>
   <script src="/static/app.js"></script>
 </body>
