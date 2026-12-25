@@ -86,11 +86,21 @@ type Updater struct {
 
 // New creates a production Updater targeting the configured GitHub Releases manifest.
 func New() *Updater {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	tr.Proxy = proxyForRequest
+	tr.TLSHandshakeTimeout = 15 * time.Second
+	tr.ResponseHeaderTimeout = 20 * time.Second
+
 	return &Updater{
 		ManifestURL: version.ManifestURL(),
 		HTTPClient: &http.Client{
-			Timeout: 20 * time.Second,
-			// Respect system proxy (http.ProxyFromEnvironment) so users on campus/VPN networks can reach GitHub.
+			Transport: tr,
+			Timeout:   25 * time.Second,
 		},
 	}
 }

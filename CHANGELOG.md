@@ -2,6 +2,11 @@
 
 All notable changes to RigLink will be documented in this file.
 
+## [v0.2.1] - 2026-12-26
+
+### Fixed
+- **Automatic Windows System Proxy Support for Auto-Updates**: The built-in updater (`internal/updater/`) now automatically reads the Windows System Proxy (`HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` — `ProxyEnable`, `ProxyServer`, `ProxyOverride`) when `HTTPS_PROXY`/`HTTP_PROXY` environment variables are not set, allowing one-click in-app GitHub Releases updates to work seamlessly behind local desktop proxies without affecting direct LAN/IPv6 workstation connections.
+
 ## [v0.2.0] - 2026-12-26
 
 ### Added
