@@ -2,6 +2,17 @@
 
 All notable changes to RigLink will be documented in this file.
 
+## [v0.3.1] - 2026-12-26
+
+### Added
+- **Multi-NVIDIA GPU Telemetry, Per-GPU Scheduling & `CUDA_VISIBLE_DEVICES` Isolation**:
+  - Upgraded `nvidia-smi` probing ([sysinfo.go](internal/sysinfo/sysinfo.go)) to query `index,uuid,name,memory.used,memory.free,memory.total,utilization.gpu` and `gpu_uuid,pid,process_name,used_memory`, mapping every CUDA compute process and folded WDDM desktop process count to its exact NVIDIA GPU.
+  - Added optional `gpu_index` parameter to `job_start` (REST, MCP, and Desktop UI) and upgraded the scheduler ([scheduler.go](internal/scheduler/scheduler.go)) to independent per-GPU locks (`exclusive` jobs on GPU 0 and GPU 1 now run in parallel), auto-picking the eligible GPU with the most free VRAM when omitted, automatically injecting `CUDA_VISIBLE_DEVICES=<gpu_index>`, and reporting the released GPU's free VRAM after `job_kill`.
+- **Live Host CPU Utilization (`cpu_percent`)**:
+  - Added zero-subprocess Win32 `GetSystemTimes` CPU utilization sampling ([sysinfo_windows.go](internal/sysinfo/sysinfo_windows.go)) exposed via `host_info` and displayed live on the Workstation page.
+- **Redesigned Workstation Page**:
+  - Rebuilt the **Workstation** tab into a crisp 3-band telemetry workspace: (1) **CPU Usage % + RAM + Storage & Collapsible Toolchains** strip, (2) adaptive **Multi-GPU Compute Grid** showing individual VRAM bars, utilization, and per-card CUDA processes for every NVIDIA GPU (with aggregate free VRAM summary on multi-GPU hosts), and (3) a cleaner 2-row **Async Job Queue** bar with an automatic GPU picker dropdown on multi-GPU hosts and `GPU N` tags on running/queued jobs.
+
 ## [v0.3.0] - 2026-12-26
 
 ### Added

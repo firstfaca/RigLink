@@ -160,6 +160,9 @@ func TestMCPStdioProtocolAndErrorForwarding(t *testing.T) {
 			if _, ok := props["wait_s"]; !ok {
 				t.Fatal("job_start schema missing wait_s")
 			}
+			if _, ok := props["gpu_index"]; !ok {
+				t.Fatal("job_start schema missing gpu_index")
+			}
 		}
 		if name == "job_logs" {
 			for _, k := range []string{"mode", "offset_line", "limit_lines", "lines"} {

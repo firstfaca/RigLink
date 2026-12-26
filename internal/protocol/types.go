@@ -44,6 +44,7 @@ type DiskInfo struct {
 
 // GPUProcess describes one compute process occupying GPU VRAM.
 type GPUProcess struct {
+	GPUUUID     string `json:"-"`
 	PID         int    `json:"pid"`
 	ProcessName string `json:"process_name"`
 	UsedMB      int    `json:"used_mb"`
@@ -52,6 +53,7 @@ type GPUProcess struct {
 // GPUInfo describes one NVIDIA GPU discovered via nvidia-smi.
 type GPUInfo struct {
 	Index               int          `json:"index"`
+	UUID                string       `json:"uuid,omitempty"`
 	Name                string       `json:"name"`
 	MemoryUsedMB        int          `json:"memory_used_mb"`
 	MemoryFreeMB        int          `json:"memory_free_mb"`
@@ -83,6 +85,7 @@ type HostInfoResponse struct {
 	OS               string     `json:"os"`
 	Arch             string     `json:"arch"`
 	NumCPU           int        `json:"num_cpu"`
+	CPUPercent       float64    `json:"cpu_percent"`
 	MemoryTotalMB    uint64     `json:"memory_total_mb"`
 	MemoryAvailMB    uint64     `json:"memory_avail_mb"`
 	UserHome         string     `json:"user_home,omitempty"`
@@ -298,6 +301,7 @@ type JobStartRequest struct {
 	Shell          string   `json:"shell,omitempty"`
 	CondaEnv       string   `json:"conda_env,omitempty"`
 	VRAMMode       VRAMMode `json:"vram_mode,omitempty"`
+	GPUIndex       *int     `json:"gpu_index,omitempty"`
 	RequiredVRAMMB int      `json:"required_vram_mb,omitempty"`
 	TimeoutS       int      `json:"timeout_s,omitempty"`
 	IdempotencyKey string   `json:"idempotency_key,omitempty"`
@@ -313,6 +317,8 @@ type JobMeta struct {
 	Shell          string     `json:"shell"`
 	CondaEnv       string     `json:"conda_env,omitempty"`
 	VRAMMode       VRAMMode   `json:"vram_mode"`
+	GPUIndex       *int       `json:"gpu_index,omitempty"`
+	AssignedGPU    *int       `json:"assigned_gpu,omitempty"`
 	RequiredVRAMMB int        `json:"required_vram_mb"`
 	TimeoutS       int        `json:"timeout_s"`
 	State          JobState   `json:"state"`

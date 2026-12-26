@@ -101,3 +101,32 @@ type stubGPUProber struct{}
 func (stubGPUProber) ProbeGPU(context.Context) protocol.GPUStatus {
 	return protocol.GPUStatus{Available: false, Note: "stub"}
 }
+
+func TestMultiGPUUUIDProcessMappingAndCPUPercent(t *testing.T) {
+	p := NewNvidiaSMIProber()
+	p.queryFn = func(ctx context.Context) (string, string, error) {
+		gpuCSV := "0, GPU-aaaa-0000, NVIDIA GeForce RTX 4070 Ti, 2800, 9482, 12282, 30\n" +
+			"1, GPU-bbbb-1111, NVIDIA GeForce RTX 3090, 9600, 14976, 24576, 72\n"
+		appsCSV := "GPU-aaaa-0000, 1001, C:\\Python\\python.exe, 2400\n" +
+			"GPU-aaaa-0000, 1002, C:\\Windows\\dwm.exe, 0\n" +
+			"GPU-bbbb-1111, 2001, C:\\miniconda3\\python.exe, 9200\n"
+		return gpuCSV, appsCSV, nil
+	}
+
+	st := p.ProbeGPU(context.Background())
+	if !st.Available || len(st.GPUs) != 2 {
+		t.Fatalf("expected 2 GPUs, got %+v", st)
+	}
+	g0, g1 := st.GPUs[0], st.GPUs[1]
+	if g0.Index != 0 || g0.UUID != "GPU-aaaa-0000" || len(g0.Processes) != 1 || g0.Processes[0].PID != 1001 || g0.DesktopProcessCount != 1 {
+		t.Fatalf("unexpected GPU 0 attribution: %+v", g0)
+	}
+	if g1.Index != 1 || g1.UUID != "GPU-bbbb-1111" || len(g1.Processes) != 1 || g1.Processes[0].PID != 2001 || g1.DesktopProcessCount != 0 {
+		t.Fatalf("unexpected GPU 1 attribution: %+v", g1)
+	}
+
+	pct := readCPUPercent()
+	if pct < 0 || pct > 100 {
+		t.Fatalf("readCPUPercent out of range: %v", pct)
+	}
+}

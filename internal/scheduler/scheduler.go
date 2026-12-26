@@ -174,6 +174,22 @@ func (s *Scheduler) StartJobWithContext(ctx context.Context, req protocol.JobSta
 	if req.RequiredVRAMMB < 0 {
 		return protocol.JobMeta{}, errors.New("required_vram_mb cannot be negative")
 	}
+	var gpuIdxCopy *int
+	if req.GPUIndex != nil {
+		if *req.GPUIndex < 0 {
+			return protocol.JobMeta{}, errors.New("gpu_index cannot be negative")
+		}
+		v := *req.GPUIndex
+		gpuIdxCopy = &v
+		if mode != protocol.VRAMCPUOnly {
+			pCtx, pCancel := context.WithTimeout(ctx, 4*time.Second)
+			st := s.gpuProber.ProbeGPU(pCtx)
+			pCancel()
+			if st.Available && len(st.GPUs) > 0 && findGPUByIndex(st.GPUs, v) == nil {
+				return protocol.JobMeta{}, fmt.Errorf("gpu_index %d out of range (host reports %d NVIDIA GPU(s))", v, len(st.GPUs))
+			}
+		}
+	}
 
 	timeoutS := req.TimeoutS
 	if timeoutS <= 0 {
@@ -232,6 +248,7 @@ func (s *Scheduler) StartJobWithContext(ctx context.Context, req protocol.JobSta
 		Shell:          spec.Shell,
 		CondaEnv:       strings.TrimSpace(req.CondaEnv),
 		VRAMMode:       mode,
+		GPUIndex:       gpuIdxCopy,
 		RequiredVRAMMB: req.RequiredVRAMMB,
 		TimeoutS:       timeoutS,
 		State:          protocol.JobQueued,
@@ -488,9 +505,14 @@ func (s *Scheduler) Kill(jobID string) (protocol.JobKillResponse, error) {
 
 		msg := "running process tree terminated"
 		if gpuAfter.Available && len(gpuAfter.GPUs) > 0 {
-			g := gpuAfter.GPUs[0]
-			msg = fmt.Sprintf("running process tree terminated; GPU free VRAM: %d/%d MB on %s (%d compute processes)",
-				g.MemoryFreeMB, g.MemoryTotalMB, g.Name, len(g.Processes))
+			targetGPU := gpuAfter.GPUs[0]
+			if m.AssignedGPU != nil {
+				if found := findGPUByIndex(gpuAfter.GPUs, *m.AssignedGPU); found != nil {
+					targetGPU = *found
+				}
+			}
+			msg = fmt.Sprintf("running process tree terminated; GPU %d free VRAM: %d/%d MB on %s (%d compute processes)",
+				targetGPU.Index, targetGPU.MemoryFreeMB, targetGPU.MemoryTotalMB, targetGPU.Name, len(targetGPU.Processes))
 		}
 		return protocol.JobKillResponse{
 			JobID:        jobID,
@@ -565,20 +587,26 @@ func (s *Scheduler) loop() {
 
 func (s *Scheduler) dispatchLocked() {
 	var runningCPU int
-	var runningExclusiveID string
-	var runningSharedIDs []string
+	exclusiveByGPU := make(map[int]string)
+	sharedByGPU := make(map[int][]string)
 
 	for id, m := range s.jobs {
 		if m.State != protocol.JobRunning {
 			continue
 		}
+		gIdx := 0
+		if m.AssignedGPU != nil {
+			gIdx = *m.AssignedGPU
+		} else if m.GPUIndex != nil {
+			gIdx = *m.GPUIndex
+		}
 		switch m.VRAMMode {
 		case protocol.VRAMCPUOnly:
 			runningCPU++
 		case protocol.VRAMExclusive:
-			runningExclusiveID = id
+			exclusiveByGPU[gIdx] = id
 		case protocol.VRAMShared:
-			runningSharedIDs = append(runningSharedIDs, id)
+			sharedByGPU[gIdx] = append(sharedByGPU[gIdx], id)
 		}
 	}
 
@@ -594,7 +622,8 @@ func (s *Scheduler) dispatchLocked() {
 		return gpuStatus
 	}
 
-	exclusiveWaitingAhead := false
+	exclusiveWaitingGPU := make(map[int]bool)
+	exclusiveWaitingAny := false
 
 	for _, id := range s.order {
 		m := s.jobs[id]
@@ -605,7 +634,7 @@ func (s *Scheduler) dispatchLocked() {
 		switch m.VRAMMode {
 		case protocol.VRAMCPUOnly:
 			if runningCPU < s.cfg.MaxConcurrentCPUJobs {
-				s.launchLocked(m)
+				s.launchLocked(m, nil)
 				runningCPU++
 			} else {
 				s.setWaitLocked(m, protocol.JobQueued,
@@ -613,69 +642,185 @@ func (s *Scheduler) dispatchLocked() {
 			}
 
 		case protocol.VRAMExclusive:
-			if runningExclusiveID != "" {
-				s.setWaitLocked(m, protocol.JobWaitingGPU,
-					fmt.Sprintf("waiting for exclusive GPU job %s to finish", runningExclusiveID))
-				exclusiveWaitingAhead = true
-				continue
-			}
-			if len(runningSharedIDs) > 0 {
-				s.setWaitLocked(m, protocol.JobWaitingGPU,
-					fmt.Sprintf("waiting for %d shared GPU job(s) to finish (%s)", len(runningSharedIDs), strings.Join(runningSharedIDs, ", ")))
-				exclusiveWaitingAhead = true
-				continue
-			}
 			gpu := getGPU()
 			reqVRAM := m.RequiredVRAMMB
 			if reqVRAM < s.cfg.MinFreeVRAMMB {
 				reqVRAM = s.cfg.MinFreeVRAMMB
 			}
-			if gpu.Available && len(gpu.GPUs) > 0 {
-				primary := gpu.GPUs[0]
-				if primary.MemoryFreeMB < reqVRAM {
-					s.setWaitLocked(m, protocol.JobWaitingGPU, formatGPUWaitReason(primary, reqVRAM, "exclusive"))
-					exclusiveWaitingAhead = true
+
+			if !gpu.Available || len(gpu.GPUs) == 0 {
+				if m.RequiredVRAMMB > 0 {
+					s.setWaitLocked(m, protocol.JobWaitingGPU,
+						fmt.Sprintf("waiting for GPU (%d MB required), but GPU telemetry unavailable: %s", m.RequiredVRAMMB, gpu.Note))
+					exclusiveWaitingAny = true
 					continue
 				}
-			} else if m.RequiredVRAMMB > 0 {
-				s.setWaitLocked(m, protocol.JobWaitingGPU,
-					fmt.Sprintf("waiting for GPU (%d MB required), but GPU telemetry unavailable: %s", m.RequiredVRAMMB, gpu.Note))
-				exclusiveWaitingAhead = true
+				// Graceful fallback when nvidia-smi is unavailable: serialize on virtual GPU 0.
+				gIdx := 0
+				if m.GPUIndex != nil {
+					gIdx = *m.GPUIndex
+				}
+				if exID := exclusiveByGPU[gIdx]; exID != "" {
+					s.setWaitLocked(m, protocol.JobWaitingGPU, fmt.Sprintf("waiting for exclusive GPU job %s to finish", exID))
+					exclusiveWaitingGPU[gIdx] = true
+					continue
+				}
+				if sh := sharedByGPU[gIdx]; len(sh) > 0 {
+					s.setWaitLocked(m, protocol.JobWaitingGPU, fmt.Sprintf("waiting for %d shared GPU job(s) to finish (%s)", len(sh), strings.Join(sh, ", ")))
+					exclusiveWaitingGPU[gIdx] = true
+					continue
+				}
+				s.launchLocked(m, &gIdx)
+				exclusiveByGPU[gIdx] = m.JobID
 				continue
 			}
 
-			s.launchLocked(m)
-			runningExclusiveID = m.JobID
+			candidates := selectCandidateGPUs(gpu.GPUs, m.GPUIndex)
+			if len(candidates) == 0 {
+				s.setWaitLocked(m, protocol.JobWaitingGPU,
+					fmt.Sprintf("requested GPU %d not found (host has %d GPU(s))", *m.GPUIndex, len(gpu.GPUs)))
+				continue
+			}
+
+			bestIdx := -1
+			bestFree := -1
+			var waitReason string
+			for _, g := range candidates {
+				if exID := exclusiveByGPU[g.Index]; exID != "" {
+					if waitReason == "" {
+						waitReason = fmt.Sprintf("waiting for exclusive GPU %d job %s to finish", g.Index, exID)
+					}
+					continue
+				}
+				if sh := sharedByGPU[g.Index]; len(sh) > 0 {
+					if waitReason == "" {
+						waitReason = fmt.Sprintf("waiting for %d shared job(s) on GPU %d to finish (%s)", len(sh), g.Index, strings.Join(sh, ", "))
+					}
+					continue
+				}
+				if g.MemoryFreeMB < reqVRAM {
+					if waitReason == "" {
+						waitReason = formatGPUWaitReason(g, reqVRAM, "exclusive")
+					}
+					continue
+				}
+				if g.MemoryFreeMB > bestFree {
+					bestFree = g.MemoryFreeMB
+					bestIdx = g.Index
+				}
+			}
+
+			if bestIdx < 0 {
+				if waitReason == "" {
+					waitReason = "waiting for an available exclusive GPU"
+				}
+				s.setWaitLocked(m, protocol.JobWaitingGPU, waitReason)
+				if m.GPUIndex != nil {
+					exclusiveWaitingGPU[*m.GPUIndex] = true
+				} else {
+					exclusiveWaitingAny = true
+				}
+				continue
+			}
+
+			chosen := bestIdx
+			s.launchLocked(m, &chosen)
+			exclusiveByGPU[chosen] = m.JobID
 
 		case protocol.VRAMShared:
-			if runningExclusiveID != "" {
-				s.setWaitLocked(m, protocol.JobWaitingGPU,
-					fmt.Sprintf("waiting for exclusive GPU job %s to finish", runningExclusiveID))
-				continue
-			}
-			if exclusiveWaitingAhead {
-				s.setWaitLocked(m, protocol.JobWaitingGPU,
-					"waiting behind queued exclusive GPU job")
-				continue
-			}
 			gpu := getGPU()
 			reqVRAM := m.RequiredVRAMMB + s.cfg.MinFreeVRAMMB
-			if gpu.Available && len(gpu.GPUs) > 0 {
-				primary := gpu.GPUs[0]
-				if primary.MemoryFreeMB < reqVRAM {
-					s.setWaitLocked(m, protocol.JobWaitingGPU, formatGPUWaitReason(primary, reqVRAM, "shared"))
+
+			if !gpu.Available || len(gpu.GPUs) == 0 {
+				if m.RequiredVRAMMB > 0 {
+					s.setWaitLocked(m, protocol.JobWaitingGPU,
+						fmt.Sprintf("waiting for GPU (%d MB required), but GPU telemetry unavailable: %s", reqVRAM, gpu.Note))
 					continue
 				}
-			} else if m.RequiredVRAMMB > 0 {
-				s.setWaitLocked(m, protocol.JobWaitingGPU,
-					fmt.Sprintf("waiting for GPU (%d MB required), but GPU telemetry unavailable: %s", reqVRAM, gpu.Note))
+				gIdx := 0
+				if m.GPUIndex != nil {
+					gIdx = *m.GPUIndex
+				}
+				if exID := exclusiveByGPU[gIdx]; exID != "" {
+					s.setWaitLocked(m, protocol.JobWaitingGPU, fmt.Sprintf("waiting for exclusive GPU job %s to finish", exID))
+					continue
+				}
+				if exclusiveWaitingAny || exclusiveWaitingGPU[gIdx] {
+					s.setWaitLocked(m, protocol.JobWaitingGPU, "waiting behind queued exclusive GPU job")
+					continue
+				}
+				s.launchLocked(m, &gIdx)
+				sharedByGPU[gIdx] = append(sharedByGPU[gIdx], m.JobID)
 				continue
 			}
 
-			s.launchLocked(m)
-			runningSharedIDs = append(runningSharedIDs, m.JobID)
+			candidates := selectCandidateGPUs(gpu.GPUs, m.GPUIndex)
+			if len(candidates) == 0 {
+				s.setWaitLocked(m, protocol.JobWaitingGPU,
+					fmt.Sprintf("requested GPU %d not found (host has %d GPU(s))", *m.GPUIndex, len(gpu.GPUs)))
+				continue
+			}
+
+			bestIdx := -1
+			bestFree := -1
+			var waitReason string
+			for _, g := range candidates {
+				if exID := exclusiveByGPU[g.Index]; exID != "" {
+					if waitReason == "" {
+						waitReason = fmt.Sprintf("waiting for exclusive GPU %d job %s to finish", g.Index, exID)
+					}
+					continue
+				}
+				if exclusiveWaitingAny || exclusiveWaitingGPU[g.Index] {
+					if waitReason == "" {
+						waitReason = fmt.Sprintf("waiting behind queued exclusive job on GPU %d", g.Index)
+					}
+					continue
+				}
+				if g.MemoryFreeMB < reqVRAM {
+					if waitReason == "" {
+						waitReason = formatGPUWaitReason(g, reqVRAM, "shared")
+					}
+					continue
+				}
+				if g.MemoryFreeMB > bestFree {
+					bestFree = g.MemoryFreeMB
+					bestIdx = g.Index
+				}
+			}
+
+			if bestIdx < 0 {
+				if waitReason == "" {
+					waitReason = "waiting for an available shared GPU"
+				}
+				s.setWaitLocked(m, protocol.JobWaitingGPU, waitReason)
+				continue
+			}
+
+			chosen := bestIdx
+			s.launchLocked(m, &chosen)
+			sharedByGPU[chosen] = append(sharedByGPU[chosen], m.JobID)
 		}
 	}
+}
+
+func findGPUByIndex(gpus []protocol.GPUInfo, idx int) *protocol.GPUInfo {
+	for i := range gpus {
+		if gpus[i].Index == idx {
+			return &gpus[i]
+		}
+	}
+	return nil
+}
+
+func selectCandidateGPUs(gpus []protocol.GPUInfo, pinned *int) []protocol.GPUInfo {
+	if pinned == nil {
+		return gpus
+	}
+	if found := findGPUByIndex(gpus, *pinned); found != nil {
+		return []protocol.GPUInfo{*found}
+	}
+	return nil
 }
 
 func (s *Scheduler) setWaitLocked(m *protocol.JobMeta, state protocol.JobState, reason string) {
@@ -687,11 +832,17 @@ func (s *Scheduler) setWaitLocked(m *protocol.JobMeta, state protocol.JobState, 
 	_ = s.persistMetaLocked(m)
 }
 
-func (s *Scheduler) launchLocked(m *protocol.JobMeta) {
+func (s *Scheduler) launchLocked(m *protocol.JobMeta, assignedGPU *int) {
 	now := time.Now().UTC()
 	m.State = protocol.JobRunning
 	m.WaitReason = ""
 	m.StartedAt = &now
+	if assignedGPU != nil {
+		v := *assignedGPU
+		m.AssignedGPU = &v
+	} else {
+		m.AssignedGPU = nil
+	}
 	_ = s.persistMetaLocked(m)
 
 	jobCtx, cancel := context.WithTimeout(context.Background(), time.Duration(m.TimeoutS)*time.Second)
@@ -702,11 +853,16 @@ func (s *Scheduler) launchLocked(m *protocol.JobMeta) {
 	}
 	s.running[m.JobID] = handle
 
+	var gpuArg *int
+	if m.AssignedGPU != nil {
+		v := *m.AssignedGPU
+		gpuArg = &v
+	}
 	s.wg.Add(1)
-	go s.runJob(m.JobID, m.Command, m.Cwd, m.Shell, m.CondaEnv, jobCtx, handle)
+	go s.runJob(m.JobID, m.Command, m.Cwd, m.Shell, m.CondaEnv, gpuArg, jobCtx, handle)
 }
 
-func (s *Scheduler) runJob(jobID, command, cwd, shellName, condaEnv string, jobCtx context.Context, handle *runningHandle) {
+func (s *Scheduler) runJob(jobID, command, cwd, shellName, condaEnv string, assignedGPU *int, jobCtx context.Context, handle *runningHandle) {
 	defer s.wg.Done()
 	defer close(handle.done)
 	defer handle.cancel()
@@ -724,7 +880,13 @@ func (s *Scheduler) runJob(jobID, command, cwd, shellName, condaEnv string, jobC
 	}
 	defer logFile.Close()
 
-	spec, err := s.engine.BuildSpec(command, cwd, shellName, condaEnv)
+	var extraEnv map[string]string
+	if assignedGPU != nil {
+		extraEnv = map[string]string{
+			"CUDA_VISIBLE_DEVICES": fmt.Sprintf("%d", *assignedGPU),
+		}
+	}
+	spec, err := s.engine.BuildSpecWithEnv(command, cwd, shellName, condaEnv, extraEnv)
 	if err != nil {
 		s.finishJob(jobID, protocol.JobFailed, nil, err.Error())
 		return
@@ -818,8 +980,8 @@ func (s *Scheduler) persistMetaLocked(m *protocol.JobMeta) error {
 }
 
 func formatGPUWaitReason(gpu protocol.GPUInfo, requiredMB int, mode string) string {
-	base := fmt.Sprintf("waiting for GPU (%s): free %d MB < required %d MB on %s (used %d/%d MB)",
-		mode, gpu.MemoryFreeMB, requiredMB, gpu.Name, gpu.MemoryUsedMB, gpu.MemoryTotalMB)
+	base := fmt.Sprintf("waiting for GPU %d (%s): free %d MB < required %d MB on %s (used %d/%d MB)",
+		gpu.Index, mode, gpu.MemoryFreeMB, requiredMB, gpu.Name, gpu.MemoryUsedMB, gpu.MemoryTotalMB)
 	if len(gpu.Processes) == 0 {
 		return base
 	}
@@ -835,6 +997,14 @@ func formatGPUWaitReason(gpu protocol.GPUInfo, requiredMB int, mode string) stri
 
 func cloneMeta(m *protocol.JobMeta) protocol.JobMeta {
 	cp := *m
+	if m.GPUIndex != nil {
+		g := *m.GPUIndex
+		cp.GPUIndex = &g
+	}
+	if m.AssignedGPU != nil {
+		g := *m.AssignedGPU
+		cp.AssignedGPU = &g
+	}
 	if m.ExitCode != nil {
 		ec := *m.ExitCode
 		cp.ExitCode = &ec

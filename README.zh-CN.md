@@ -36,9 +36,9 @@
 - **严格 TLS 指纹锁定与主机安全审计**：ECDSA P-256 自签名证书（`identity.pem`）+ 6 位一次性配对码 + `VerifyPeerCertificate` 叶证书 SHA-256 强校验 + 256-bit Bearer Token（仅存哈希）；支持对单个已配对设备**一键临时暂停/恢复访问**，并提供主机端**安全审计日志（`audit.jsonl`）**。
 - **严禁内置公共中继**：`allow_public_relay` 固定强制为 `false`。纯局域网/校园网 IPv6 开箱直连，跨网动态 IP 可按需自建开源的私有 `coord/` 信令或盲转发中继。
 
-### 面向 Windows 与单卡 GPU 的执行引擎
-- **零竞态进程树彻底回收**：`CREATE_SUSPENDED` → `AssignProcessToJobObject` → `ResumeThread` 绑定 Windows Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `taskkill /T /F` 兜底，所有子进程统一附带 `CREATE_NO_WINDOW` 彻底杜绝终端闪窗），超时/取消/退出时完整回收 PyTorch DataLoader 子进程树，并在 `job_kill` 后自动复采释放后的空闲显存。
-- **三档单卡显存调度**：`exclusive` / `shared` / `cpu_only` 准入锁 + `nvidia-smi` 4 秒独立超时与指数退避缓存（自动折叠 0 MB WDDM 桌面进程噪音）+ `idempotency_key` 防重复提交 + 可选 `wait_s`（0–10 秒）短任务一次返回结果。
+### 面向 Windows 与单卡 / 多卡 GPU 的执行引擎
+- **零竞态进程树彻底回收**：`CREATE_SUSPENDED` → `AssignProcessToJobObject` → `ResumeThread` 绑定 Windows Job Object（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `taskkill /T /F` 兜底，所有子进程统一附带 `CREATE_NO_WINDOW` 彻底杜绝终端闪窗），超时/取消/退出时完整回收 PyTorch DataLoader 子进程树，并在 `job_kill` 后自动复采对应释放卡的空闲显存。
+- **多 N 卡独立显存调度 & 实时 CPU 占用率**：按显卡独立加锁的 `exclusive` / `shared` / `cpu_only` 三档调度（支持 `gpu_index` 指定卡号或自动挑选空闲显存最多的 GPU 并自动注入 `CUDA_VISIBLE_DEVICES`）；基于 `gpu_uuid` 精确分卡归属 CUDA 进程并折叠 0 MB WDDM 桌面噪音；通过 Win32 `GetSystemTimes` 零子进程采样实时 CPU 占用率（`cpu_percent`）；支持 `idempotency_key` 防重复提交与 `wait_s`（0–10 秒）短等待快速返回。
 - **AI 上下文优化与 NTFS 路径边界**：MCP 响应采用紧凑 JSON 与瘦身目录列表（省 50%–70% Token）；纯 Go 读取 `conda-meta/python-*.json` 零子进程探测各 Conda 环境 Python 版本；日志 25% 头 + 75% 尾 UTF-8 安全截断；原始二进制流 `fs_transfer` 支持 HTTP Trailer SHA-256 下载校验与 4 并发文件夹同步；默认 `scoped` 模式 `allowed_roots` 为空 `[]`。
 
 ---
@@ -125,7 +125,7 @@
 | 分类 | 工具名 | 核心参数与用途 |
 |---|---|---|
 | 多机管理 | `peers_list` | 列出 `peers.json` 中所有已配对工作站（别名、默认激活项、证书短指纹、候选地址）；传 `probe=true` 并发探测在线状态与 RTT |
-| 环境与硬件 | `host_info` | CPU/内存/磁盘、`user_home`/`desktop_dir`/`base_dir`、NVIDIA GPU 显存与活跃 CUDA 进程（折叠 0 MB WDDM 噪音）、Python/Conda（零子进程识别 Python 版本）/venv/uv/Git/Node/FFmpeg |
+| 环境与硬件 | `host_info` | 实时 CPU 占用率（`cpu_percent`）、内存/磁盘、`user_home`/`desktop_dir`/`base_dir`、多 NVIDIA GPU 独立显存与按 UUID 归属的 CUDA 进程（折叠 0 MB WDDM 噪音）、Python/Conda/venv/uv/Git/Node/FFmpeg |
 | 文件系统 | `fs_list` | 紧凑过滤噪音列目录（`depth` 1–4、`glob`、`include_hidden`），默认跳过 `.git`/`node_modules`/`__pycache__`/`.venv`/`.riglink_bak` |
 | 文件系统 | `fs_read` | 带行号读取文本（`start_line`/`end_line`）、截断标记、自动拒绝二进制文件 |
 | 文件系统 | `fs_write` | 原子写入文本、保留 UTF-8 BOM 与 CRLF/LF、覆写前自动备份至 `.riglink_bak/` |
@@ -134,7 +134,7 @@
 | 文件系统 | `fs_manage` | `mkdir` / `move` / `copy` / `delete`（支持 `recursive`） |
 | 跨机传输 | `fs_transfer` | HTTP 原始二进制流 `upload`/`download`，支持端到端 SHA-256 校验（下载通过 HTTP Trailer 校验）、网络瞬断自动重连与 4 并发目录同步（绝不塞 base64 进 MCP 上下文） |
 | 短命令 | `exec_cmd` | 无状态短命令（`powershell`/`cmd`、`conda_env`、最长 120s），零竞态 Job Object + 25%/75% 头尾清洗输出 |
-| 异步长任务 | `job_start` | 三档显存锁异步任务（`exclusive`/`shared`/`cpu_only`、`required_vram_mb`、`conda_env`、`idempotency_key`、可选短等待 `wait_s` 0–10 秒） |
+| 异步长任务 | `job_start` | 按卡独立显存锁异步任务（`exclusive`/`shared`/`cpu_only`、可选 `gpu_index` 并自动注入 `CUDA_VISIBLE_DEVICES`、`required_vram_mb`、`conda_env`、`idempotency_key`、`wait_s` 0–10 秒） |
 | 异步长任务 | `job_status` | 查询单个任务或最近任务列表，含状态机、退出码、耗时与 `waiting_gpu` 占用归因 |
 | 异步长任务 | `job_logs` | 清洗日志查看，支持 `tail` / `head` / `range` 分页翻看 |
 | 异步长任务 | `job_kill` | 取消排队任务或经 Job Object 彻底回收整棵进程树，并返回释放后的实时空闲显存 |
@@ -174,7 +174,7 @@ docker run -d --name riglink-coord --restart unless-stopped \
 
 ```powershell
 # 一键静态检查、全量测试、打包便携版 + 安装版 + Coord 并生成 SHA256SUMS.txt 与 release-manifest.json
-.\scripts\build.ps1 -Version v0.3.0
+.\scripts\build.ps1 -Version v0.3.1
 
 # 或直接运行测试与编译 riglink.exe
 go test -count=1 ./...

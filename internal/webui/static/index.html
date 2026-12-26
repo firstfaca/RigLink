@@ -20,7 +20,7 @@
         </div>
         <div class="brand-name">
           <span>RigLink</span>
-          <span class="ver" id="sb-version">v0.3.0</span>
+          <span class="ver" id="sb-version">v0.3.1</span>
         </div>
       </div>
 
@@ -233,12 +233,15 @@
         <div id="dev-grid" class="dev-grid mt-12"></div>
       </section>
 
-      <!-- TAB 3: Workstation & GPU -->
+      <!-- TAB 3: Workstation & Multi-GPU Telemetry -->
       <section id="tab-workstation" class="page">
         <header class="page-head">
           <div>
-            <h1 id="ws-title" data-i18n="ws_title_default">远端工作站</h1>
-            <p class="sub" id="ws-subtitle" data-i18n="ws_subtitle_default">实时显存、硬件与异步任务调度</p>
+            <div class="ws-head-title-row">
+              <h1 id="ws-title" data-i18n="ws_title_default">远端工作站</h1>
+              <span class="tag tag-sky" id="ws-mode-tag">-</span>
+            </div>
+            <p class="sub" id="ws-subtitle" data-i18n="ws_subtitle_default">实时 CPU / 内存 / 多卡显存与异步任务调度</p>
           </div>
           <div class="row-gap">
             <select id="ws-target-select" class="input input-sm target-select hidden" onchange="onWSTargetChange(this.value)"></select>
@@ -249,44 +252,68 @@
 
         <div id="ws-err" class="strip-err hidden"></div>
 
-        <div class="dual-grid">
-          <!-- GPU Card -->
-          <div class="card compact-card">
-            <div class="card-top">
-              <div class="card-title-row">
-                <h2 id="gpu-name">NVIDIA GPU</h2>
-                <span class="tag tag-green" id="gpu-util">-</span>
-              </div>
-              <span class="mono muted-inline" id="gpu-vram-summary">-</span>
+        <!-- Band 1: CPU, RAM & Storage/Envs Telemetry Strip -->
+        <div class="ws-sys-grid">
+          <!-- CPU Card -->
+          <div class="card compact-card ws-metric-card">
+            <div class="ws-metric-top">
+              <span class="ws-metric-k" data-i18n="ws_cpu_title">CPU 占用率</span>
+              <span class="tag tag-muted mono" id="ws-cpu-threads">-</span>
             </div>
-            <div class="bar-track mt-10"><div class="bar-fill" id="gpu-bar" style="width:0%"></div></div>
-            <div class="bar-caption">
-              <span id="gpu-used-lbl" data-i18n="ws_gpu_used_empty">已用 -</span>
-              <span id="gpu-free-lbl" data-i18n="ws_gpu_free_empty">空闲 -</span>
-            </div>
-            <div id="gpu-procs-box" class="mt-10"></div>
+            <div class="ws-metric-v mono" id="ws-cpu-pct">--%</div>
+            <div class="bar-track mt-8"><div class="bar-fill sky" id="ws-cpu-bar" style="width:0%"></div></div>
+            <div class="ws-metric-foot" id="ws-cpu-sub" data-i18n="ws_cpu_live_hint">实时处理器负载</div>
           </div>
 
-          <!-- Host & Disks Card -->
-          <div class="card compact-card">
-            <div class="card-top">
-              <div class="card-title-row">
-                <h2 data-i18n="ws_hw_title">硬件与存储</h2>
-                <span class="tag tag-sky" id="ws-mode-tag">-</span>
-              </div>
-              <span class="mono muted-inline" id="ws-cpu-ram">-</span>
+          <!-- RAM Card -->
+          <div class="card compact-card ws-metric-card">
+            <div class="ws-metric-top">
+              <span class="ws-metric-k" data-i18n="ws_ram_title">内存使用</span>
+              <span class="tag tag-muted mono" id="ws-ram-pct">-</span>
             </div>
-            <div class="bar-track mt-10"><div class="bar-fill sky" id="ws-ram-bar" style="width:0%"></div></div>
-            <div id="ws-disks" class="disk-grid mt-10"></div>
-            <details class="mini-details mt-10">
-              <summary id="ws-env-summary">已自动发现工具链与环境 (0)</summary>
-              <div id="ws-envs" class="chip-wrap mt-8"></div>
-            </details>
+            <div class="ws-metric-v mono" id="ws-ram-val">-- / -- GB</div>
+            <div class="bar-track mt-8"><div class="bar-fill sky" id="ws-ram-bar" style="width:0%"></div></div>
+            <div class="ws-metric-foot" id="ws-ram-sub">-</div>
+          </div>
+
+          <!-- Storage & Toolchains Card -->
+          <div class="card compact-card ws-metric-card">
+            <div class="ws-metric-top">
+              <span class="ws-metric-k" data-i18n="ws_storage_title">存储与环境</span>
+              <button class="ws-env-btn" id="ws-env-toggle" onclick="toggleWSEnvDrawer()">
+                <span id="ws-env-summary">工具链 (0)</span>
+                <span class="ws-env-caret" id="ws-env-caret">▾</span>
+              </button>
+            </div>
+            <div id="ws-disks" class="disk-grid ws-disks-compact mt-8"></div>
           </div>
         </div>
 
-        <!-- Async Jobs Card -->
-        <div class="card compact-card mt-14">
+        <!-- Collapsible Discovered Toolchains Drawer -->
+        <div id="ws-env-drawer" class="card compact-card mt-10 hidden">
+          <div class="card-top">
+            <h2 data-i18n="ws_envs_drawer_title">已自动发现的 Python / Conda / 系统工具链</h2>
+            <button class="btn-ghost btn-xs" onclick="toggleWSEnvDrawer()" data-i18n="btn_collapse">收起</button>
+          </div>
+          <div id="ws-envs" class="chip-wrap mt-8"></div>
+        </div>
+
+        <!-- Band 2: Multi-NVIDIA GPU Compute Section -->
+        <div class="ws-gpu-section mt-12">
+          <div class="ws-sec-head">
+            <div class="card-title-row">
+              <h2 data-i18n="ws_gpu_section_title">NVIDIA 显卡算力</h2>
+              <span class="tag tag-green" id="ws-gpu-count-tag">-</span>
+            </div>
+            <span class="mono muted-inline" id="ws-gpu-total-summary"></span>
+          </div>
+          <div id="ws-gpu-grid" class="gpu-grid mt-8">
+            <div class="card compact-card empty-inline" data-i18n="ws_gpu_loading">正在读取显卡信息…</div>
+          </div>
+        </div>
+
+        <!-- Band 3: Async Jobs Card -->
+        <div class="card compact-card mt-12">
           <div class="card-top">
             <div class="card-title-row">
               <h2 data-i18n="jobs_title">异步任务队列</h2>
@@ -295,18 +322,32 @@
             <button class="btn-outline btn-xs" onclick="refreshJobs()" data-i18n="btn_refresh_jobs">刷新队列</button>
           </div>
 
-          <div class="job-bar mt-10">
-            <input id="job-cmd" class="input input-sm mono" type="text" data-i18n-placeholder="job_cmd_ph" placeholder="输入命令，例如 python train.py 或 nvidia-smi" />
-            <input id="job-cwd" class="input input-sm mono" type="text" data-i18n-placeholder="job_cwd_ph" placeholder="工作目录（可选）" />
-            <input id="job-conda" class="input input-sm mono" type="text" list="conda-env-datalist" data-i18n-placeholder="job_conda_ph" placeholder="Conda 环境（可选）" />
-            <datalist id="conda-env-datalist"></datalist>
-            <select id="job-vram-mode" class="input input-sm">
-              <option value="cpu_only" data-i18n="opt_vram_cpu">cpu_only</option>
-              <option value="shared" data-i18n="opt_vram_shared">shared 共享显存</option>
-              <option value="exclusive" data-i18n="opt_vram_exclusive">exclusive 独占 GPU</option>
-            </select>
-            <input id="job-vram-mb" class="input input-sm" type="number" min="0" placeholder="MB" />
-            <button class="btn-primary btn-sm" onclick="submitJob()" data-i18n="btn_submit">提交</button>
+          <div class="job-form mt-10">
+            <div class="job-row-main">
+              <input id="job-cmd" class="input input-sm mono flex-1" type="text" data-i18n-placeholder="job_cmd_ph" placeholder="输入命令，例如 python train.py 或 nvidia-smi" />
+              <input id="job-cwd" class="input input-sm mono job-opt-inp" type="text" data-i18n-placeholder="job_cwd_ph" placeholder="工作目录（可选）" />
+              <input id="job-conda" class="input input-sm mono job-opt-inp" type="text" list="conda-env-datalist" data-i18n-placeholder="job_conda_ph" placeholder="Conda 环境（可选）" />
+              <datalist id="conda-env-datalist"></datalist>
+              <button class="btn-primary btn-sm" onclick="submitJob()" data-i18n="btn_submit">提交</button>
+            </div>
+            <div class="job-row-opts">
+              <label class="job-opt-grp">
+                <span class="muted-inline" data-i18n="job_lbl_mode">调度</span>
+                <select id="job-vram-mode" class="input input-xs job-mode-sel" onchange="syncJobGPUSelectState()">
+                  <option value="exclusive" data-i18n="opt_vram_exclusive">exclusive 独占 GPU</option>
+                  <option value="shared" data-i18n="opt_vram_shared">shared 共享显存</option>
+                  <option value="cpu_only" data-i18n="opt_vram_cpu">cpu_only</option>
+                </select>
+              </label>
+              <label class="job-opt-grp hidden" id="job-gpu-wrap">
+                <span class="muted-inline" data-i18n="job_lbl_gpu">显卡</span>
+                <select id="job-gpu-index" class="input input-xs job-gpu-sel"></select>
+              </label>
+              <label class="job-opt-grp" id="job-vram-wrap">
+                <span class="muted-inline" data-i18n="job_lbl_vram">预估显存</span>
+                <input id="job-vram-mb" class="input input-xs mono" type="number" min="0" placeholder="MB" />
+              </label>
+            </div>
           </div>
 
           <div id="jobs-list" class="list-stack mt-10">

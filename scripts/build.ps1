@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "v0.3.0",
+    [string]$Version = "v0.3.1",
     [string]$Repo = "firstfaca/RigLink",
     [switch]$SkipTests,
     [switch]$SkipInstaller,

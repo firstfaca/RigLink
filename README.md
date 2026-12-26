@@ -36,9 +36,9 @@ No cloud accounts, no built-in public relays, no external runtimes — everythin
 - **Strict Cryptographic Pinning & Host Audit**: Generates an ECDSA P-256 certificate (`identity.pem`) on first launch, pairs with a 6-digit single-use code (10-min TTL, 5-attempt lockout), enforces leaf certificate SHA-256 pinning (`VerifyPeerCertificate`) + hashed 256-bit Bearer tokens, and provides **temporary per-device Pause/Resume** plus a bounded **Host Security Audit Log (`audit.jsonl`)**.
 - **Zero Built-In Public Relays**: `allow_public_relay` is permanently enforced to `false`. Works purely over LAN/campus IPv6, or with your own optional self-hosted `coord/` signaling server / blind relay.
 
-### Built for Windows & Single-GPU Workstations
+### Built for Windows & Single/Multi-GPU Workstations
 - **Zero-Race Process Tree Reaping**: Spawns commands via `CREATE_SUSPENDED` → `AssignProcessToJobObject` → `ResumeThread` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` + `taskkill /T /F` fallback, all subprocesses hidden with `CREATE_NO_WINDOW`) so PyTorch DataLoader trees are cleanly terminated on timeout/cancel/exit, followed by post-kill GPU VRAM re-sampling.
-- **3-Tier GPU VRAM Scheduler**: `exclusive` / `shared` / `cpu_only` admission with 4-second `nvidia-smi` timeout + exponential failure backoff, 0 MB WDDM desktop process folding, `idempotency_key` deduplication, and optional `wait_s` (0–10s) fast-feedback capture.
+- **Per-GPU 3-Tier VRAM Scheduler & Live CPU Telemetry**: `exclusive` / `shared` / `cpu_only` admission locked independently per NVIDIA GPU (`gpu_index` optional, auto-picks the GPU with the most free VRAM and injects `CUDA_VISIBLE_DEVICES`), UUID-mapped per-card CUDA process tracking + 4-second `nvidia-smi` timeout/backoff + 0 MB WDDM process folding, zero-subprocess Win32 `GetSystemTimes` live CPU %, `idempotency_key` deduplication, and optional `wait_s` (0–10s) fast-feedback capture.
 - **Context-Efficient MCP & NTFS Hardening**: Compact JSON MCP responses, zero-subprocess Conda Python version detection (`conda-meta/python-*.json`), 25% head + 75% tail UTF-8-safe log truncation, raw binary streaming `fs_transfer` with HTTP Trailer SHA-256 verification and 4-worker parallel directory transfers, and strict NTFS boundary checks (`allowed_roots` defaults to empty `[]`).
 
 ---
@@ -127,7 +127,7 @@ Every tool below (except `peers_list`) accepts an optional `target` (`alias` | `
 | Category | Tool | Summary |
 |---|---|---|
 | Multi-Rig | `peers_list` | List all paired workstations in `peers.json` (aliases, active default, short cert fingerprints, endpoints); set `probe=true` to check live online status & RTT concurrently |
-| Host & GPU | `host_info` | CPU/RAM/disks, `user_home`/`desktop_dir`/`base_dir`, NVIDIA GPU VRAM & active CUDA processes (0 MB WDDM folded), and cached Python/Conda (with zero-subprocess Python versions)/venv/uv/Git/Node/FFmpeg discovery |
+| Host & GPU | `host_info` | Live CPU % (`cpu_percent`), RAM/disks, `user_home`/`desktop_dir`/`base_dir`, per-GPU NVIDIA VRAM & UUID-mapped CUDA processes (0 MB WDDM folded), and cached Python/Conda (with zero-subprocess Python versions)/venv/uv/Git/Node/FFmpeg discovery |
 | Filesystem | `fs_list` | Compact noise-filtered directory listing (`depth` 1–4, `glob`, `include_hidden`); skips `.git`, `node_modules`, `__pycache__`, `.venv`, `.riglink_bak` by default |
 | Filesystem | `fs_read` | Line-numbered text read (`start_line`/`end_line`) with truncation flags and binary rejection |
 | Filesystem | `fs_write` | Atomic text write preserving UTF-8 BOM & CRLF/LF with `.riglink_bak/` single-step backup |
@@ -136,7 +136,7 @@ Every tool below (except `peers_list`) accepts an optional `target` (`alias` | `
 | Filesystem | `fs_manage` | `mkdir`, `move`, `copy`, `delete` (`recursive` optional) |
 | Transfer | `fs_transfer` | Raw binary HTTP streaming `upload`/`download` with end-to-end SHA-256 verification (HTTP Trailer on download), auto-reconnect, and 4-worker parallel directory sync (zero base64 in MCP context) |
 | Execution | `exec_cmd` | Stateless short commands (`powershell`/`cmd`, optional `conda_env`, up to 120s) under zero-race Job Object with 25%/75% cleaned output |
-| Async Jobs | `job_start` | Queue long compute/GPU jobs (`exclusive`/`shared`/`cpu_only`, `required_vram_mb`, `conda_env`, `idempotency_key`, optional `wait_s` 0–10s for instant quick-job feedback) |
+| Async Jobs | `job_start` | Queue long compute/GPU jobs (`exclusive`/`shared`/`cpu_only`, optional `gpu_index` with auto `CUDA_VISIBLE_DEVICES`, `required_vram_mb`, `conda_env`, `idempotency_key`, optional `wait_s` 0–10s) |
 | Async Jobs | `job_status` | Query one job or list recent jobs with state machine, exit code, elapsed time, and `waiting_gpu` blocker details |
 | Async Jobs | `job_logs` | Cleaned log viewer with `mode` (`tail`/`head`/`range`), `lines`, `offset_line`, `limit_lines` |
 | Async Jobs | `job_kill` | Cancel queued job or terminate full process tree via Job Object and return freshly sampled free GPU VRAM |
@@ -176,7 +176,7 @@ Requires Go 1.22+ (and [Inno Setup 6](https://jrsoftware.org/isinfo.php) if buil
 
 ```powershell
 # Run go vet, full test suite, package Portable + Installer + Coord, and generate SHA256SUMS.txt & release-manifest.json
-.\scripts\build.ps1 -Version v0.3.0
+.\scripts\build.ps1 -Version v0.3.1
 
 # Or run tests / build riglink.exe directly
 go test -count=1 ./...

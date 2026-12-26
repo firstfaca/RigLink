@@ -1132,6 +1132,27 @@ async function refreshWorkstation(refreshEnvs) {
   }
 }
 
+function toggleWSEnvDrawer() {
+  const drawer = document.getElementById("ws-env-drawer");
+  const btn = document.getElementById("ws-env-toggle");
+  const caret = document.getElementById("ws-env-caret");
+  if (!drawer) return;
+  const opening = drawer.classList.contains("hidden");
+  drawer.classList.toggle("hidden", !opening);
+  if (btn) btn.classList.toggle("open", opening);
+  if (caret) caret.textContent = opening ? "▴" : "▾";
+}
+
+function syncJobGPUSelectState() {
+  const mode = document.getElementById("job-vram-mode")?.value || "exclusive";
+  const isCPU = mode === "cpu_only";
+  const gpus = state.workstation?.host_info?.gpu?.gpus || [];
+  const gpuWrap = document.getElementById("job-gpu-wrap");
+  const vramWrap = document.getElementById("job-vram-wrap");
+  if (gpuWrap) gpuWrap.classList.toggle("hidden", isCPU || gpus.length <= 1);
+  if (vramWrap) vramWrap.classList.toggle("hidden", isCPU);
+}
+
 function renderWorkstationDynamic(data) {
   const info = data.host_info;
   if (!info) return;
@@ -1139,15 +1160,25 @@ function renderWorkstationDynamic(data) {
   document.getElementById("ws-subtitle").textContent = `${data.route?.path_type || "-"} · ${data.route?.endpoint || "-"} · ${info.os}/${info.arch}`;
   document.getElementById("ws-mode-tag").textContent = info.access_mode;
 
-  const ramUsed = Math.max(0, (info.memory_total_mb || 0) - (info.memory_avail_mb || 0));
-  const ramPct = info.memory_total_mb ? Math.round((ramUsed * 100) / info.memory_total_mb) : 0;
-  document.getElementById("ws-cpu-ram").textContent = t("ws_cpu_ram", {
-    cpu: info.num_cpu,
-    used: (ramUsed / 1024).toFixed(1),
-    total: ((info.memory_total_mb || 0) / 1024).toFixed(1),
-  });
-  document.getElementById("ws-ram-bar").style.width = `${ramPct}%`;
+  // 1. CPU Utilization
+  const cpuPct = Math.max(0, Math.min(100, Number(info.cpu_percent) || 0));
+  document.getElementById("ws-cpu-threads").textContent = t("ws_cpu_threads", { cpu: info.num_cpu || 0 });
+  document.getElementById("ws-cpu-pct").textContent = `${cpuPct.toFixed(1)}%`;
+  const cpuBar = document.getElementById("ws-cpu-bar");
+  cpuBar.style.width = `${cpuPct}%`;
+  cpuBar.className = "bar-fill " + (cpuPct >= 85 ? "rose" : cpuPct >= 60 ? "amber" : "sky");
 
+  // 2. RAM Usage
+  const ramUsedMB = Math.max(0, (info.memory_total_mb || 0) - (info.memory_avail_mb || 0));
+  const ramPct = info.memory_total_mb ? Math.round((ramUsedMB * 100) / info.memory_total_mb) : 0;
+  document.getElementById("ws-ram-pct").textContent = `${ramPct}%`;
+  document.getElementById("ws-ram-val").textContent = `${(ramUsedMB / 1024).toFixed(1)} / ${((info.memory_total_mb || 0) / 1024).toFixed(1)} GB`;
+  document.getElementById("ws-ram-sub").textContent = t("ws_ram_avail", { avail: ((info.memory_avail_mb || 0) / 1024).toFixed(1) });
+  const ramBar = document.getElementById("ws-ram-bar");
+  ramBar.style.width = `${ramPct}%`;
+  ramBar.className = "bar-fill " + (ramPct >= 90 ? "rose" : ramPct >= 75 ? "amber" : "sky");
+
+  // 3. Disks & Toolchains
   document.getElementById("ws-disks").innerHTML = (info.disks || []).map((d) => {
     const used = Math.max(0, d.total_gb - d.free_gb);
     const pct = d.total_gb > 0 ? Math.round((used * 100) / d.total_gb) : 0;
@@ -1159,35 +1190,6 @@ function renderWorkstationDynamic(data) {
       </div>
     `;
   }).join("");
-
-  const gpu = info.gpu || {};
-  if (gpu.available && gpu.gpus?.length) {
-    const g = gpu.gpus[0];
-    const pct = g.memory_total_mb ? Math.round((g.memory_used_mb * 100) / g.memory_total_mb) : 0;
-    document.getElementById("gpu-name").textContent = g.name.replace("NVIDIA GeForce ", "");
-    document.getElementById("gpu-util").textContent = t("ws_gpu_util", { pct: g.util_percent });
-    document.getElementById("gpu-vram-summary").textContent = `${g.memory_used_mb} / ${g.memory_total_mb} MB`;
-    const bar = document.getElementById("gpu-bar");
-    bar.style.width = `${pct}%`;
-    bar.className = "bar-fill" + (pct > 85 ? " rose" : pct > 65 ? " amber" : "");
-    document.getElementById("gpu-used-lbl").textContent = t("ws_gpu_used", { used: g.memory_used_mb, pct });
-    document.getElementById("gpu-free-lbl").textContent = t("ws_gpu_free", { free: g.memory_free_mb });
-
-    const procs = g.processes || [];
-    const activeProcs = procs.filter((p) => p.used_mb > 0);
-    const desktopCount = g.desktop_process_count || procs.filter((p) => p.used_mb <= 0).length;
-    let html = activeProcs.length
-      ? `<div class="chip-wrap">` + activeProcs.map((p) => `<span class="chip"><b>${esc(p.process_name)}</b><span>${p.used_mb} MB</span></span>`).join("") + `</div>`
-      : `<div class="muted-inline">${esc(t("ws_gpu_no_cuda"))}</div>`;
-    if (desktopCount > 0) {
-      html += `<div class="muted-inline mt-6">${esc(t("ws_gpu_folded", { n: desktopCount }))}</div>`;
-    }
-    document.getElementById("gpu-procs-box").innerHTML = html;
-  } else {
-    document.getElementById("gpu-name").textContent = t("ws_gpu_none");
-    document.getElementById("gpu-util").textContent = "CPU";
-    document.getElementById("gpu-procs-box").innerHTML = `<div class="muted-inline">${esc(gpu.note || "")}</div>`;
-  }
 
   const envs = info.envs || [];
   document.getElementById("ws-env-summary").textContent = t("ws_env_summary", { n: envs.length });
@@ -1201,6 +1203,86 @@ function renderWorkstationDynamic(data) {
       .map((e) => `<option value="${esc(e.name.replace(/^conda:/, ""))}"></option>`)
       .join("");
   }
+
+  // 4. Multi-NVIDIA GPU Grid + Job GPU Selector
+  const gpu = info.gpu || {};
+  const gpus = (gpu.available && Array.isArray(gpu.gpus)) ? gpu.gpus : [];
+  const countTag = document.getElementById("ws-gpu-count-tag");
+  const totalSummary = document.getElementById("ws-gpu-total-summary");
+  const gpuGrid = document.getElementById("ws-gpu-grid");
+
+  if (gpus.length > 0) {
+    countTag.textContent = t("ws_gpu_count", { n: gpus.length });
+    countTag.className = "tag tag-green";
+    if (gpus.length > 1) {
+      const sumFree = gpus.reduce((a, g) => a + (g.memory_free_mb || 0), 0);
+      const sumTotal = gpus.reduce((a, g) => a + (g.memory_total_mb || 0), 0);
+      totalSummary.textContent = t("ws_gpu_total_free", { free: sumFree, total: sumTotal });
+    } else {
+      totalSummary.textContent = "";
+    }
+    gpuGrid.classList.toggle("single", gpus.length === 1);
+    gpuGrid.innerHTML = gpus.map((g, i) => {
+      const idx = g.index ?? i;
+      const shortName = (g.name || "NVIDIA GPU").replace(/^NVIDIA\s+GeForce\s+/i, "").replace(/^NVIDIA\s+/i, "");
+      const pct = g.memory_total_mb ? Math.round((g.memory_used_mb * 100) / g.memory_total_mb) : 0;
+      const barCls = pct > 85 ? "rose" : pct > 65 ? "amber" : "";
+      const utilCls = (g.util_percent || 0) >= 85 ? "tag-amber" : "tag-green";
+      const procs = g.processes || [];
+      const activeProcs = procs.filter((p) => p.used_mb > 0);
+      const desktopCount = g.desktop_process_count || procs.filter((p) => p.used_mb <= 0).length;
+      let procHTML = activeProcs.length
+        ? `<div class="chip-wrap">` + activeProcs.map((p) => `<span class="chip"><b>${esc(p.process_name)}</b><span>${p.used_mb} MB</span></span>`).join("") + `</div>`
+        : `<div class="muted-inline">${esc(t("ws_gpu_no_cuda"))}</div>`;
+      if (desktopCount > 0) {
+        procHTML += `<div class="muted-inline mt-6">${esc(t("ws_gpu_folded", { n: desktopCount }))}</div>`;
+      }
+      return `
+        <div class="gpu-card">
+          <div class="gpu-card-head">
+            <div class="gpu-card-title">
+              <span class="gpu-idx-pill">GPU ${esc(idx)}</span>
+              <strong title="${esc(g.name || "")}">${esc(shortName)}</strong>
+              <span class="tag ${utilCls}">${esc(t("ws_gpu_util", { pct: g.util_percent || 0 }))}</span>
+            </div>
+            <span class="mono muted-inline">${g.memory_used_mb || 0} / ${g.memory_total_mb || 0} MB</span>
+          </div>
+          <div class="bar-track mt-10"><div class="bar-fill ${barCls}" style="width:${pct}%"></div></div>
+          <div class="bar-caption">
+            <span>${esc(t("ws_gpu_used", { used: g.memory_used_mb || 0, pct }))}</span>
+            <span>${esc(t("ws_gpu_free", { free: g.memory_free_mb || 0 }))}</span>
+          </div>
+          <div class="gpu-procs-area">${procHTML}</div>
+        </div>
+      `;
+    }).join("");
+  } else {
+    countTag.textContent = "CPU";
+    countTag.className = "tag tag-muted";
+    totalSummary.textContent = "";
+    gpuGrid.classList.add("single");
+    gpuGrid.innerHTML = `
+      <div class="card compact-card">
+        <div class="row-gap"><strong>${esc(t("ws_gpu_none"))}</strong><span class="muted-inline">${esc(gpu.note || "")}</span></div>
+      </div>
+    `;
+  }
+
+  // Populate multi-GPU dropdown for job submission
+  const gpuSel = document.getElementById("job-gpu-index");
+  if (gpuSel) {
+    const prev = gpuSel.value;
+    gpuSel.innerHTML = `<option value="">${esc(t("job_gpu_auto"))}</option>` +
+      gpus.map((g, i) => {
+        const idx = g.index ?? i;
+        const shortName = (g.name || "GPU").replace(/^NVIDIA\s+GeForce\s+/i, "").replace(/^NVIDIA\s+/i, "");
+        return `<option value="${idx}">GPU ${idx} · ${esc(shortName)} (${g.memory_free_mb || 0} MB)</option>`;
+      }).join("");
+    if (prev && [...gpuSel.options].some((o) => o.value === prev)) {
+      gpuSel.value = prev;
+    }
+  }
+  syncJobGPUSelectState();
 }
 
 async function refreshJobs() {
@@ -1225,11 +1307,15 @@ function renderJobsDynamic(jobs) {
   el.innerHTML = jobs.slice(0, 12).map((j) => {
     const cls = j.state === "succeeded" ? "tag-green" : j.state === "running" ? "tag-sky" : (j.state === "queued" || j.state === "waiting_gpu") ? "tag-amber" : "tag-rose";
     const canKill = j.state === "running" || j.state === "queued" || j.state === "waiting_gpu";
+    const gpuTagIdx = j.vram_mode !== "cpu_only" ? (j.assigned_gpu ?? j.gpu_index) : null;
+    const gpuTag = (gpuTagIdx !== null && gpuTagIdx !== undefined)
+      ? ` <span class="tag tag-sky mono">GPU ${esc(gpuTagIdx)}</span>`
+      : "";
     return `
       <div class="list-row">
         <div style="flex:1;min-width:220px">
           <span class="tag ${cls}">${esc(j.state)}</span>
-          <span class="tag tag-muted">${esc(j.vram_mode)}</span>
+          <span class="tag tag-muted">${esc(j.vram_mode)}</span>${gpuTag}
           <span class="mono" style="margin-left:6px">${esc(j.command.length > 64 ? j.command.slice(0, 64) + "…" : j.command)}</span>
           ${j.wait_reason ? `<div class="muted-inline mt-6">⏳ ${esc(j.wait_reason)}</div>` : ""}
         </div>
@@ -1245,17 +1331,23 @@ function renderJobsDynamic(jobs) {
 async function submitJob() {
   const command = document.getElementById("job-cmd").value.trim();
   if (!command) return toast(t("toast_need_cmd"));
+  const vramMode = document.getElementById("job-vram-mode").value;
+  const payload = {
+    target: state.wsTarget || "",
+    command,
+    cwd: document.getElementById("job-cwd").value.trim(),
+    conda_env: (document.getElementById("job-conda")?.value || "").trim(),
+    vram_mode: vramMode,
+    required_vram_mb: parseInt(document.getElementById("job-vram-mb").value || "0", 10) || 0,
+  };
+  const gpuVal = document.getElementById("job-gpu-index")?.value;
+  if (vramMode !== "cpu_only" && gpuVal !== undefined && gpuVal !== "") {
+    payload.gpu_index = parseInt(gpuVal, 10);
+  }
   try {
     const m = await api("/ui/api/remote/jobs/start", {
       method: "POST",
-      body: JSON.stringify({
-        target: state.wsTarget || "",
-        command,
-        cwd: document.getElementById("job-cwd").value.trim(),
-        conda_env: (document.getElementById("job-conda")?.value || "").trim(),
-        vram_mode: document.getElementById("job-vram-mode").value,
-        required_vram_mb: parseInt(document.getElementById("job-vram-mb").value || "0", 10) || 0,
-      }),
+      body: JSON.stringify(payload),
     });
     document.getElementById("job-cmd").value = "";
     toast(t("toast_job_submitted", { id: m.job_id }));

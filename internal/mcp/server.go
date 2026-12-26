@@ -714,6 +714,7 @@ func ToolDefinitions() []toolDefinition {
 					"shell":            map[string]any{"type": "string", "enum": []string{"powershell", "cmd"}, "description": "Shell to use (powershell or cmd)."},
 					"conda_env":        map[string]any{"type": "string", "description": "Optional Conda env name (e.g. 'base', 'pytorch') or env directory path to activate."},
 					"vram_mode":        map[string]any{"type": "string", "enum": []string{"exclusive", "shared", "cpu_only"}, "description": "GPU scheduling mode (default exclusive).", "default": "exclusive"},
+					"gpu_index":        map[string]any{"type": "integer", "description": "Optional NVIDIA GPU index (0, 1, ...) on multi-GPU hosts; omit to auto-pick the eligible GPU with the most free VRAM. Automatically sets CUDA_VISIBLE_DEVICES.", "minimum": 0},
 					"required_vram_mb": map[string]any{"type": "integer", "description": "Estimated GPU VRAM required in MB.", "minimum": 0},
 					"timeout_s":        map[string]any{"type": "integer", "description": "Maximum runtime in seconds (default 3600).", "minimum": 1, "default": 3600},
 					"idempotency_key":  map[string]any{"type": "string", "description": "Optional deduplication key; retries with the same key return the existing job instead of launching a duplicate."},

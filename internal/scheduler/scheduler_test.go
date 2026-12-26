@@ -345,3 +345,118 @@ func TestSchedulerIdempotencyKeyAndLogPaging(t *testing.T) {
 		t.Fatalf("expected quick job to complete within wait_s with initial_log, got state=%s log=%q", waited.State, waited.InitialLog)
 	}
 }
+
+func TestSchedulerMultiGPUPerCardLockAndCUDAVisibleDevices(t *testing.T) {
+	baseDir := t.TempDir()
+	layout := paths.NewLayout(baseDir)
+
+	cfg := config.DefaultServerConfig()
+	cfg.AllowedRoots = []string{baseDir}
+	cfg.DefaultShell = "powershell"
+	cfg.MinFreeVRAMMB = 512
+
+	eng, err := execengine.NewEngine(cfg, baseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Host with TWO NVIDIA GPUs: GPU 0 has 6000 MB free, GPU 1 has 18000 MB free.
+	prober := &mockGPUProber{
+		status: protocol.GPUStatus{
+			Available: true,
+			GPUs: []protocol.GPUInfo{
+				{Index: 0, UUID: "GPU-0", Name: "RTX 4070 Ti", MemoryFreeMB: 6000, MemoryTotalMB: 12282},
+				{Index: 1, UUID: "GPU-1", Name: "RTX 3090", MemoryFreeMB: 18000, MemoryTotalMB: 24576},
+			},
+		},
+	}
+
+	sched, err := NewScheduler(layout, cfg, eng, prober, 40*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched.postKillVRAMDelay = 10 * time.Millisecond
+	defer sched.Shutdown()
+
+	// 1. Out-of-range gpu_index must be rejected immediately.
+	badIdx := 5
+	if _, err := sched.StartJob(protocol.JobStartRequest{
+		Command:  "Write-Output BAD",
+		Cwd:      baseDir,
+		VRAMMode: protocol.VRAMExclusive,
+		GPUIndex: &badIdx,
+	}); err == nil || !strings.Contains(err.Error(), "out of range") {
+		t.Fatalf("expected out-of-range gpu_index error, got %v", err)
+	}
+
+	// 2. Auto-pick exclusive job (gpu_index omitted) picks GPU 1 (most free VRAM: 18000 > 6000)
+	//    and injects CUDA_VISIBLE_DEVICES=1.
+	printCudaAndSleep := "Write-Output ('CUDA=' + $env:CUDA_VISIBLE_DEVICES); Start-Sleep -Milliseconds 1200"
+	if runtime.GOOS != "windows" {
+		printCudaAndSleep = "echo CUDA=$CUDA_VISIBLE_DEVICES; sleep 1.2"
+	}
+	jobAuto, err := sched.StartJob(protocol.JobStartRequest{
+		Command:        printCudaAndSleep,
+		Cwd:            baseDir,
+		VRAMMode:       protocol.VRAMExclusive,
+		RequiredVRAMMB: 2000,
+		TimeoutS:       30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jobAuto.State != protocol.JobRunning || jobAuto.AssignedGPU == nil || *jobAuto.AssignedGPU != 1 {
+		t.Fatalf("expected auto-pick exclusive job to run on GPU 1, got state=%s assigned=%v", jobAuto.State, jobAuto.AssignedGPU)
+	}
+
+	// 3. Simultaneously, a SECOND exclusive job pinned to GPU 0 runs IN PARALLEL on GPU 0!
+	idx0 := 0
+	jobPin0, err := sched.StartJob(protocol.JobStartRequest{
+		Command:        printCudaAndSleep,
+		Cwd:            baseDir,
+		VRAMMode:       protocol.VRAMExclusive,
+		GPUIndex:       &idx0,
+		RequiredVRAMMB: 2000,
+		TimeoutS:       30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jobPin0.State != protocol.JobRunning || jobPin0.AssignedGPU == nil || *jobPin0.AssignedGPU != 0 {
+		t.Fatalf("expected pinned GPU 0 exclusive job to run concurrently with GPU 1, got state=%s assigned=%v", jobPin0.State, jobPin0.AssignedGPU)
+	}
+
+	// 4. A THIRD exclusive job pinned to GPU 0 must wait because GPU 0 is locked!
+	jobWait0, err := sched.StartJob(protocol.JobStartRequest{
+		Command:  "Write-Output AFTER_GPU0",
+		Cwd:      baseDir,
+		VRAMMode: protocol.VRAMExclusive,
+		GPUIndex: &idx0,
+		TimeoutS: 30,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jobWait0.State != protocol.JobWaitingGPU {
+		t.Fatalf("expected second GPU 0 job to wait, got %s", jobWait0.State)
+	}
+
+	// Wait for both parallel GPU jobs to succeed and verify CUDA_VISIBLE_DEVICES logs!
+	waitUntil(t, 8*time.Second, func() bool {
+		sA, _ := sched.Status(jobAuto.JobID)
+		s0, _ := sched.Status(jobPin0.JobID)
+		sW, _ := sched.Status(jobWait0.JobID)
+		return sA.Job.State == protocol.JobSucceeded &&
+			s0.Job.State == protocol.JobSucceeded &&
+			sW.Job.State == protocol.JobSucceeded
+	}, "all multi-GPU jobs finished")
+
+	logAuto, err := sched.Logs(protocol.JobLogsRequest{JobID: jobAuto.JobID})
+	if err != nil || !strings.Contains(logAuto.Log, "CUDA=1") {
+		t.Fatalf("expected CUDA=1 in auto-picked GPU 1 job log, got %q (err=%v)", logAuto.Log, err)
+	}
+	logPin0, err := sched.Logs(protocol.JobLogsRequest{JobID: jobPin0.JobID})
+	if err != nil || !strings.Contains(logPin0.Log, "CUDA=0") {
+		t.Fatalf("expected CUDA=0 in pinned GPU 0 job log, got %q (err=%v)", logPin0.Log, err)
+	}
+}

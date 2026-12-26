@@ -71,6 +71,7 @@ func (c *Collector) ProbeGPU(ctx context.Context) protocol.GPUStatus {
 
 // HostInfo gathers live hardware, disk, GPU, and cached/refreshed environment details.
 func (c *Collector) HostInfo(ctx context.Context, refreshEnvs bool, jobSummary protocol.JobSummary) protocol.HostInfoResponse {
+	cpuPct := readCPUPercent()
 	totalMB, availMB := readSystemMemoryMB()
 	disks := readDiskInfo()
 	gpu := c.ProbeGPU(ctx)
@@ -94,6 +95,7 @@ func (c *Collector) HostInfo(ctx context.Context, refreshEnvs bool, jobSummary p
 		OS:               runtime.GOOS,
 		Arch:             runtime.GOARCH,
 		NumCPU:           runtime.NumCPU(),
+		CPUPercent:       cpuPct,
 		MemoryTotalMB:    totalMB,
 		MemoryAvailMB:    availMB,
 		UserHome:         userHome,
@@ -236,20 +238,30 @@ func (p *NvidiaSMIProber) ProbeGPU(ctx context.Context) protocol.GPUStatus {
 	}
 	if appsCSV != "" {
 		procs := ParseNvidiaSMIComputeApps(appsCSV)
-		// Filter out 0 MB Windows WDDM desktop graphics processes to keep MCP
-		// context lean; retain their count for visibility while surfacing all
-		// real VRAM-consuming compute processes.
-		var active []protocol.GPUProcess
-		desktopCount := 0
-		for _, proc := range procs {
-			if proc.UsedMB > 0 {
-				active = append(active, proc)
-			} else {
-				desktopCount++
+		// Map each compute process to its exact NVIDIA GPU via gpu_uuid (falling
+		// back to GPU 0 for legacy 3-column CSV without uuid). Fold 0 MB WDDM
+		// desktop graphics processes per GPU to keep MCP context lean.
+		uuidToIdx := make(map[string]int, len(gpus))
+		for i, g := range gpus {
+			if u := strings.ToLower(strings.TrimSpace(g.UUID)); u != "" {
+				uuidToIdx[u] = i
 			}
 		}
-		gpus[0].Processes = active
-		gpus[0].DesktopProcessCount = desktopCount
+		for _, proc := range procs {
+			targetIdx := 0
+			if u := strings.ToLower(strings.TrimSpace(proc.GPUUUID)); u != "" {
+				if idx, ok := uuidToIdx[u]; ok {
+					targetIdx = idx
+				} else {
+					continue
+				}
+			}
+			if proc.UsedMB > 0 {
+				gpus[targetIdx].Processes = append(gpus[targetIdx].Processes, proc)
+			} else {
+				gpus[targetIdx].DesktopProcessCount++
+			}
+		}
 	}
 
 	// Healthy probe: immediately reset failure backoff cache.
@@ -297,7 +309,7 @@ func runNvidiaSMI(ctx context.Context, timeout time.Duration) (string, string, e
 	gpuCmd := exec.CommandContext(
 		probeCtx,
 		smiPath,
-		"--query-gpu=name,memory.used,memory.free,memory.total,utilization.gpu",
+		"--query-gpu=index,uuid,name,memory.used,memory.free,memory.total,utilization.gpu",
 		"--format=csv,noheader,nounits",
 	)
 	configureHiddenCmd(gpuCmd)
@@ -311,7 +323,7 @@ func runNvidiaSMI(ctx context.Context, timeout time.Duration) (string, string, e
 	procCmd := exec.CommandContext(
 		procCtx,
 		smiPath,
-		"--query-compute-apps=pid,process_name,used_memory",
+		"--query-compute-apps=gpu_uuid,pid,process_name,used_memory",
 		"--format=csv,noheader,nounits",
 	)
 	configureHiddenCmd(procCmd)
@@ -323,16 +335,38 @@ func runNvidiaSMI(ctx context.Context, timeout time.Duration) (string, string, e
 }
 
 // ParseNvidiaSMIGPUs parses CSV lines from nvidia-smi --query-gpu.
+// Supports both 7-column (index,uuid,name,used,free,total,util) and legacy
+// 5-column (name,used,free,total,util) outputs.
 func ParseNvidiaSMIGPUs(csvOut string) []protocol.GPUInfo {
 	var gpus []protocol.GPUInfo
 	lines := strings.Split(strings.ReplaceAll(csvOut, "\r\n", "\n"), "\n")
-	idx := 0
+	seqIdx := 0
 	for _, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
 		parts := strings.Split(line, ",")
+		if len(parts) >= 7 {
+			idx := parseIntRelaxed(parts[0])
+			uuid := strings.TrimSpace(parts[1])
+			name := strings.TrimSpace(parts[2])
+			used := parseIntRelaxed(parts[3])
+			free := parseIntRelaxed(parts[4])
+			total := parseIntRelaxed(parts[5])
+			util := parseIntRelaxed(parts[6])
+			gpus = append(gpus, protocol.GPUInfo{
+				Index:         idx,
+				UUID:          uuid,
+				Name:          name,
+				MemoryUsedMB:  used,
+				MemoryFreeMB:  free,
+				MemoryTotalMB: total,
+				UtilPercent:   util,
+			})
+			seqIdx++
+			continue
+		}
 		if len(parts) < 5 {
 			continue
 		}
@@ -342,19 +376,21 @@ func ParseNvidiaSMIGPUs(csvOut string) []protocol.GPUInfo {
 		total := parseIntRelaxed(parts[3])
 		util := parseIntRelaxed(parts[4])
 		gpus = append(gpus, protocol.GPUInfo{
-			Index:         idx,
+			Index:         seqIdx,
 			Name:          name,
 			MemoryUsedMB:  used,
 			MemoryFreeMB:  free,
 			MemoryTotalMB: total,
 			UtilPercent:   util,
 		})
-		idx++
+		seqIdx++
 	}
 	return gpus
 }
 
 // ParseNvidiaSMIComputeApps parses CSV lines from nvidia-smi --query-compute-apps.
+// Supports both 4-column (gpu_uuid,pid,process_name,used_memory) and legacy
+// 3-column (pid,process_name,used_memory) outputs.
 func ParseNvidiaSMIComputeApps(csvOut string) []protocol.GPUProcess {
 	var procs []protocol.GPUProcess
 	lines := strings.Split(strings.ReplaceAll(csvOut, "\r\n", "\n"), "\n")
@@ -364,16 +400,25 @@ func ParseNvidiaSMIComputeApps(csvOut string) []protocol.GPUProcess {
 			continue
 		}
 		parts := strings.Split(line, ",")
-		if len(parts) < 3 {
+		var gpuUUID, name string
+		var pid, used int
+		if len(parts) >= 4 {
+			gpuUUID = strings.TrimSpace(parts[0])
+			pid = parseIntRelaxed(parts[1])
+			name = strings.TrimSpace(parts[2])
+			used = parseIntRelaxed(parts[3])
+		} else if len(parts) >= 3 {
+			pid = parseIntRelaxed(parts[0])
+			name = strings.TrimSpace(parts[1])
+			used = parseIntRelaxed(parts[2])
+		} else {
 			continue
 		}
-		pid := parseIntRelaxed(parts[0])
-		name := strings.TrimSpace(parts[1])
-		used := parseIntRelaxed(parts[2])
 		if pid <= 0 && name == "" {
 			continue
 		}
 		procs = append(procs, protocol.GPUProcess{
+			GPUUUID:     gpuUUID,
 			PID:         pid,
 			ProcessName: filepath.Base(name),
 			UsedMB:      used,

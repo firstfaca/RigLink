@@ -90,6 +90,12 @@ func (e *Engine) CheckCommand(command string) error {
 // PYTHONUTF8/PYTHONIOENCODING/PYTHONUNBUFFERED injection, optional conda_env
 // PATH/CONDA_PREFIX activation, and clean shell args.
 func (e *Engine) BuildSpec(command, cwd, shellName, condaEnv string) (CommandSpec, error) {
+	return e.BuildSpecWithEnv(command, cwd, shellName, condaEnv, nil)
+}
+
+// BuildSpecWithEnv behaves like BuildSpec and merges any extra key=value
+// environment variables (such as CUDA_VISIBLE_DEVICES for per-GPU job isolation).
+func (e *Engine) BuildSpecWithEnv(command, cwd, shellName, condaEnv string, extraEnv map[string]string) (CommandSpec, error) {
 	if err := e.CheckCommand(command); err != nil {
 		return CommandSpec{}, err
 	}
@@ -117,6 +123,9 @@ func (e *Engine) BuildSpec(command, cwd, shellName, condaEnv string) (CommandSpe
 			return CommandSpec{}, fmt.Errorf("conda_env %q not found on host (call host_info to see discovered environments)", condaEnv)
 		}
 		envList = applyCondaEnv(envList, strings.TrimSpace(condaEnv), envDir)
+	}
+	if len(extraEnv) > 0 {
+		envList = mergeEnvOverrides(envList, extraEnv)
 	}
 
 	spec := CommandSpec{
@@ -371,6 +380,38 @@ func applyCondaEnv(base []string, envName, envDir string) []string {
 	for k, v := range overrides {
 		if !seen[k] {
 			out = append(out, k+"="+v)
+		}
+	}
+	return out
+}
+
+func mergeEnvOverrides(base []string, overrides map[string]string) []string {
+	out := make([]string, 0, len(base)+len(overrides))
+	seen := make(map[string]bool, len(overrides))
+	upperOverrides := make(map[string]struct{ k, v string }, len(overrides))
+	for k, v := range overrides {
+		if strings.TrimSpace(k) == "" {
+			continue
+		}
+		upperOverrides[strings.ToUpper(k)] = struct{ k, v string }{k: k, v: v}
+	}
+	for _, kv := range base {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			out = append(out, kv)
+			continue
+		}
+		uk := strings.ToUpper(k)
+		if ov, exists := upperOverrides[uk]; exists {
+			out = append(out, ov.k+"="+ov.v)
+			seen[uk] = true
+			continue
+		}
+		out = append(out, kv)
+	}
+	for uk, ov := range upperOverrides {
+		if !seen[uk] {
+			out = append(out, ov.k+"="+ov.v)
 		}
 	}
 	return out
