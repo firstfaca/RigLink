@@ -2,6 +2,17 @@
 
 All notable changes to RigLink will be documented in this file.
 
+## [v0.3.2] - 2026-12-26
+
+### Added
+- **Unified Multi-Hunk Atomic `fs_edit` (`edits[]`)**:
+  - Upgraded `fs_edit` ([fsops.go](internal/fsops/fsops.go), [server.go](internal/mcp/server.go)) to a single unified atomic path accepting either single `old_text`/`new_text` OR a multi-hunk `edits[]` array — validating every hunk against the original file content, rejecting overlaps or partial failures without touching disk, preserving UTF-8 BOM & CRLF/LF, and saving a single `.riglink_bak/` backup.
+- **Safe Remote Windows Recycle Bin Deletion (`fs_manage` & File Transfer UI)**:
+  - Upgraded remote `fs_manage(op="delete")` on Windows ([recycle_windows.go](internal/fsops/recycle_windows.go)) to always move files and folders safely into the remote host's **Windows Recycle Bin** (`SHFileOperationW` + `FOF_ALLOWUNDO`, with no permanent-delete flag exposed to AI agents to prevent accidental irreversible wipes).
+  - Unified local and remote delete confirmation copy and context menus in the File Transfer tab ([i18n.js](internal/webui/static/i18n.js), [app.js](internal/webui/static/app.js)).
+- **Self-Healing MCP Ergonomics**:
+  - `fs_read` now returns an explicit self-healing hint when encountering remote images or PDFs (`call fs_transfer(direction="download") ... inspect with local read_file`), and MCP `initialize` `instructions` highlight multi-GPU `gpu_index`, batch `fs_edit`, non-interactive CLI flags, and streaming image inspection.
+
 ## [v0.3.1] - 2026-12-26
 
 ### Added

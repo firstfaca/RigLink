@@ -230,11 +230,11 @@ func (s *Server) handleLine(ctx context.Context, raw []byte, sem chan struct{}, 
 				},
 				"instructions": "RigLink connects you directly to one or more paired remote Windows GPU workstations over pinned TLS. " +
 					"Best practices: (1) Call peers_list (optionally with probe=true) when working with multiple workstations, then pass target=<alias|host_name|device_id> to any tool to operate different machines in parallel (omit target to use the active default workstation; wildcard '*' is forbidden); " +
-					"(2) Call host_info first to see disks, user_home/desktop_dir, GPU free VRAM, and discovered Conda/Python/uv environments; " +
-					"(3) Pass conda_env (e.g. 'pytorch' or 'base') directly to exec_cmd or job_start instead of hardcoding long paths or running interactive 'conda activate'; " +
-					"(4) Use exec_cmd only for short non-interactive commands (<=120s), and use job_start with an idempotency_key (and optional wait_s 0-10s for quick feedback) for GPU training or long compute; " +
-					"(5) Use job_logs with mode='tail'|'head'|'range' to inspect large logs without blowing up context; " +
-					"(6) Use fs_transfer to move binary/large files or result plots between local and remote machines via raw streaming (never base64-encode files in context).",
+					"(2) Call host_info first to inspect live CPU%, RAM, disks, user_home/desktop_dir, per-GPU VRAM/indices, and discovered Conda/Python/uv environments; " +
+					"(3) Pass conda_env (e.g. 'pytorch' or 'base') directly to exec_cmd or job_start instead of running interactive 'conda activate', and always pass non-interactive CLI flags (e.g. -y, --yes, git --no-pager) so commands never stall waiting for keyboard input; " +
+					"(4) Prefer fs_edit (supporting edits[] for multi-hunk atomic changes in one call) over rewriting whole files with fs_write; fs_manage(op='delete') safely moves items to the remote Windows Recycle Bin; " +
+					"(5) Use exec_cmd only for short commands (<=120s), and use job_start with an idempotency_key (optional gpu_index on multi-GPU hosts—automatically sets CUDA_VISIBLE_DEVICES—and optional wait_s 0-10s for quick feedback) for GPU training or long compute; use job_logs mode='tail'|'head'|'range' for large logs; " +
+					"(6) Use fs_transfer(direction='download') to pull remote images, plots, or PDFs to a local temp path before inspecting them with local read_file (never base64-encode binaries in MCP context).",
 			},
 		})
 
@@ -632,16 +632,29 @@ func ToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "fs_edit",
-			Description: "Precisely replace exact text in a remote file. Requires a unique match by default, handles CRLF/LF matching, preserves original line endings, and writes atomically.",
+			Description: "Atomically apply one or multiple exact text replacements to a remote file. Pass either old_text/new_text for a single edit OR edits[] for multi-hunk atomic edits in one call (all targets validated against original content before writing, rejecting overlaps). Handles CRLF/LF matching, preserves UTF-8 BOM & line endings, and saves a .riglink_bak/ backup.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"path":        map[string]any{"type": "string", "description": "Remote file path to edit."},
-					"old_text":    map[string]any{"type": "string", "description": "Exact text to replace."},
-					"new_text":    map[string]any{"type": "string", "description": "Replacement text."},
+					"old_text":    map[string]any{"type": "string", "description": "Exact text to replace (for a single edit; omit when using edits[])."},
+					"new_text":    map[string]any{"type": "string", "description": "Replacement text (for a single edit; omit when using edits[])."},
 					"replace_all": map[string]any{"type": "boolean", "description": "Replace all occurrences instead of requiring a unique match (default false).", "default": false},
+					"edits": map[string]any{
+						"type":        "array",
+						"description": "Multiple non-overlapping edits applied atomically in a single call (mutually exclusive with old_text/new_text).",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"old_text":    map[string]any{"type": "string", "description": "Exact text to replace."},
+								"new_text":    map[string]any{"type": "string", "description": "Replacement text."},
+								"replace_all": map[string]any{"type": "boolean", "description": "Replace all occurrences for this edit (default false).", "default": false},
+							},
+							"required": []string{"old_text", "new_text"},
+						},
+					},
 				},
-				"required": []string{"path", "old_text", "new_text"},
+				"required": []string{"path"},
 			},
 		},
 		{
@@ -661,7 +674,7 @@ func ToolDefinitions() []toolDefinition {
 		},
 		{
 			Name:        "fs_manage",
-			Description: "Manage remote files and directories (mkdir, move, copy, delete) within access boundaries.",
+			Description: "Manage remote files and directories (mkdir, move, copy, delete) within access boundaries. On Windows, delete safely moves targets to the remote Windows Recycle Bin (recoverable).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{

@@ -891,24 +891,29 @@ func (s *Server) handleRemoteFSDelete(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	deleted := 0
+	allRecycled := true
 	for _, raw := range req.Paths {
 		p := strings.TrimSpace(raw)
 		if p == "" {
 			continue
 		}
-		if _, err := cli.FSManage(ctx, protocol.FSManageRequest{
+		resp, err := cli.FSManage(ctx, protocol.FSManageRequest{
 			Op:        "delete",
 			Src:       p,
 			Recursive: true,
-		}); err != nil {
+		})
+		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 			return
+		}
+		if !resp.Recycled {
+			allRecycled = false
 		}
 		deleted++
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"deleted":     deleted,
-		"recycle_bin": false,
+		"recycle_bin": deleted > 0 && allRecycled,
 	})
 }
 

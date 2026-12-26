@@ -131,9 +131,9 @@ Every tool below (except `peers_list`) accepts an optional `target` (`alias` | `
 | Filesystem | `fs_list` | Compact noise-filtered directory listing (`depth` 1–4, `glob`, `include_hidden`); skips `.git`, `node_modules`, `__pycache__`, `.venv`, `.riglink_bak` by default |
 | Filesystem | `fs_read` | Line-numbered text read (`start_line`/`end_line`) with truncation flags and binary rejection |
 | Filesystem | `fs_write` | Atomic text write preserving UTF-8 BOM & CRLF/LF with `.riglink_bak/` single-step backup |
-| Filesystem | `fs_edit` | Exact match replacement (unique by default, `replace_all` optional), preserving BOM & line endings |
+| Filesystem | `fs_edit` | Unified atomic single (`old_text`/`new_text`) or multi-hunk (`edits[]`) exact replacement with overlap rejection, BOM & line-ending preservation, and `.riglink_bak/` backup |
 | Filesystem | `fs_search` | Fast recursive text/regex search skipping noise dirs, >2 MB files, and weight/binary extensions (`.pt`, `.safetensors`, `.onnx`, etc.) |
-| Filesystem | `fs_manage` | `mkdir`, `move`, `copy`, `delete` (`recursive` optional) |
+| Filesystem | `fs_manage` | `mkdir`, `move`, `copy`, `delete` (`recursive` optional; on Windows `delete` safely moves items to the remote Windows Recycle Bin) |
 | Transfer | `fs_transfer` | Raw binary HTTP streaming `upload`/`download` with end-to-end SHA-256 verification (HTTP Trailer on download), auto-reconnect, and 4-worker parallel directory sync (zero base64 in MCP context) |
 | Execution | `exec_cmd` | Stateless short commands (`powershell`/`cmd`, optional `conda_env`, up to 120s) under zero-race Job Object with 25%/75% cleaned output |
 | Async Jobs | `job_start` | Queue long compute/GPU jobs (`exclusive`/`shared`/`cpu_only`, optional `gpu_index` with auto `CUDA_VISIBLE_DEVICES`, `required_vram_mb`, `conda_env`, `idempotency_key`, optional `wait_s` 0–10s) |
@@ -176,7 +176,7 @@ Requires Go 1.22+ (and [Inno Setup 6](https://jrsoftware.org/isinfo.php) if buil
 
 ```powershell
 # Run go vet, full test suite, package Portable + Installer + Coord, and generate SHA256SUMS.txt & release-manifest.json
-.\scripts\build.ps1 -Version v0.3.1
+.\scripts\build.ps1 -Version v0.3.2
 
 # Or run tests / build riglink.exe directly
 go test -count=1 ./...

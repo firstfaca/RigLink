@@ -163,11 +163,18 @@ type FSWriteResponse struct {
 	BackupPath   string `json:"backup_path,omitempty"`
 }
 
-type FSEditRequest struct {
-	Path       string `json:"path"`
+type FSEditOp struct {
 	OldText    string `json:"old_text"`
 	NewText    string `json:"new_text"`
 	ReplaceAll bool   `json:"replace_all,omitempty"`
+}
+
+type FSEditRequest struct {
+	Path       string     `json:"path"`
+	OldText    string     `json:"old_text,omitempty"`
+	NewText    string     `json:"new_text,omitempty"`
+	ReplaceAll bool       `json:"replace_all,omitempty"`
+	Edits      []FSEditOp `json:"edits,omitempty"`
 }
 
 type FSEditResponse struct {
@@ -206,10 +213,11 @@ type FSManageRequest struct {
 }
 
 type FSManageResponse struct {
-	Op      string `json:"op"`
-	Src     string `json:"src"`
-	Dst     string `json:"dst,omitempty"`
-	Message string `json:"message"`
+	Op       string `json:"op"`
+	Src      string `json:"src"`
+	Dst      string `json:"dst,omitempty"`
+	Recycled bool   `json:"recycled,omitempty"`
+	Message  string `json:"message"`
 }
 
 // --- Streaming cross-machine file transfer (zero base64 in MCP context) ---

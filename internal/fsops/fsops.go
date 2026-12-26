@@ -226,8 +226,16 @@ func (s *Service) Read(req protocol.FSReadRequest) (protocol.FSReadResponse, err
 	sample = sample[:n]
 	if isBinaryData(sample) {
 		ctype := http.DetectContentType(sample)
+		ext := strings.ToLower(filepath.Ext(resolved))
+		isInspectableMedia := strings.HasPrefix(ctype, "image/") || ctype == "application/pdf" ||
+			ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" || ext == ".bmp" || ext == ".pdf"
+		if isInspectableMedia {
+			return protocol.FSReadResponse{}, fmt.Errorf(
+				"refusing to read binary image/document %q (%d bytes, detected %s) directly into text context; call fs_transfer(direction=\"download\") to pull it to the local machine, then inspect it with local read_file",
+				resolved, info.Size(), ctype)
+		}
 		return protocol.FSReadResponse{}, fmt.Errorf(
-			"refusing to read binary file %q (%d bytes, detected %s); use a dedicated tool/script on the remote host instead",
+			"refusing to read binary file %q (%d bytes, detected %s); use fs_transfer(direction=\"download\") to pull it locally or run a script on the remote host via exec_cmd",
 			resolved, info.Size(), ctype)
 	}
 
@@ -427,12 +435,28 @@ func (s *Service) Write(req protocol.FSWriteRequest) (protocol.FSWriteResponse, 
 	}, nil
 }
 
-// Edit implements fs_edit: exact string match, unique-by-default check,
-// UTF-8 BOM & CRLF/LF preservation, lightweight .riglink_bak/ backup, and atomic write-back.
+// Edit implements fs_edit via one unified atomic path supporting both single
+// (old_text/new_text) and multi-hunk (edits[]) exact string replacements.
+// All targets are validated against the original file content before writing,
+// rejecting overlaps and preserving UTF-8 BOM, CRLF/LF, and a .riglink_bak/ backup.
 func (s *Service) Edit(req protocol.FSEditRequest) (protocol.FSEditResponse, error) {
-	if req.OldText == "" {
-		return protocol.FSEditResponse{}, errors.New("old_text must not be empty")
+	var ops []protocol.FSEditOp
+	if len(req.Edits) > 0 {
+		if req.OldText != "" || req.NewText != "" {
+			return protocol.FSEditResponse{}, errors.New("provide either old_text/new_text OR edits[], not both")
+		}
+		ops = req.Edits
+	} else {
+		if req.OldText == "" {
+			return protocol.FSEditResponse{}, errors.New("old_text or edits[] must not be empty")
+		}
+		ops = []protocol.FSEditOp{{
+			OldText:    req.OldText,
+			NewText:    req.NewText,
+			ReplaceAll: req.ReplaceAll,
+		}}
 	}
+
 	resolved, err := s.Policy.ResolvePath(req.Path, true)
 	if err != nil {
 		return protocol.FSEditResponse{}, err
@@ -468,28 +492,88 @@ func (s *Service) Edit(req protocol.FSEditRequest) (protocol.FSEditResponse, err
 
 	useCRLF := detectCRLF(bodyBytes)
 	normContent := strings.ReplaceAll(string(bodyBytes), "\r\n", "\n")
-	normOld := strings.ReplaceAll(strings.TrimPrefix(req.OldText, string(utf8BOM)), "\r\n", "\n")
-	normNew := strings.ReplaceAll(strings.TrimPrefix(req.NewText, string(utf8BOM)), "\r\n", "\n")
 
-	count := strings.Count(normContent, normOld)
-	if count == 0 {
-		return protocol.FSEditResponse{}, errors.New("old_text not found in file")
+	type editSpan struct {
+		start int
+		end   int
+		rep   string
+		opIdx int
 	}
-	if count > 1 && !req.ReplaceAll {
-		return protocol.FSEditResponse{}, fmt.Errorf(
-			"old_text matched %d locations (must be unique when replace_all is false); provide more surrounding context or set replace_all=true",
-			count)
+	var spans []editSpan
+	var errs []string
+
+	for i, op := range ops {
+		prefix := ""
+		if len(ops) > 1 {
+			prefix = fmt.Sprintf("edit[%d]: ", i)
+		}
+		if op.OldText == "" {
+			errs = append(errs, prefix+"old_text must not be empty")
+			continue
+		}
+		normOld := strings.ReplaceAll(strings.TrimPrefix(op.OldText, string(utf8BOM)), "\r\n", "\n")
+		normNew := strings.ReplaceAll(strings.TrimPrefix(op.NewText, string(utf8BOM)), "\r\n", "\n")
+
+		var positions []int
+		searchFrom := 0
+		for {
+			idx := strings.Index(normContent[searchFrom:], normOld)
+			if idx < 0 {
+				break
+			}
+			absIdx := searchFrom + idx
+			positions = append(positions, absIdx)
+			searchFrom = absIdx + len(normOld)
+		}
+
+		if len(positions) == 0 {
+			errs = append(errs, prefix+"old_text not found in file; use fs_read to verify exact text and whitespace")
+			continue
+		}
+		if len(positions) > 1 && !op.ReplaceAll {
+			errs = append(errs, fmt.Sprintf(
+				"%sold_text matched %d locations (must be unique when replace_all is false); provide more surrounding context or set replace_all=true",
+				prefix, len(positions)))
+			continue
+		}
+		for _, pos := range positions {
+			spans = append(spans, editSpan{
+				start: pos,
+				end:   pos + len(normOld),
+				rep:   normNew,
+				opIdx: i,
+			})
+		}
 	}
 
-	var updated string
-	var replacements int
-	if req.ReplaceAll {
-		updated = strings.ReplaceAll(normContent, normOld, normNew)
-		replacements = count
-	} else {
-		updated = strings.Replace(normContent, normOld, normNew, 1)
-		replacements = 1
+	if len(errs) > 0 {
+		return protocol.FSEditResponse{}, errors.New(strings.Join(errs, "; "))
 	}
+
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].start != spans[j].start {
+			return spans[i].start < spans[j].start
+		}
+		return spans[i].end < spans[j].end
+	})
+	for i := 1; i < len(spans); i++ {
+		if spans[i].start < spans[i-1].end {
+			return protocol.FSEditResponse{}, fmt.Errorf(
+				"edits overlap in file (edit[%d] and edit[%d]); merge overlapping changes into a single edit",
+				spans[i-1].opIdx, spans[i].opIdx)
+		}
+	}
+
+	var b strings.Builder
+	cursor := 0
+	for _, sp := range spans {
+		b.WriteString(normContent[cursor:sp.start])
+		b.WriteString(sp.rep)
+		cursor = sp.end
+	}
+	b.WriteString(normContent[cursor:])
+	updated := b.String()
+	replacements := len(spans)
 
 	lineEnding := "LF"
 	if useCRLF {
@@ -712,22 +796,24 @@ func (s *Service) Manage(req protocol.FSManageRequest) (protocol.FSManageRespons
 		if err != nil {
 			return protocol.FSManageResponse{}, err
 		}
-		if fi.IsDir() {
-			if req.Recursive {
-				if err := os.RemoveAll(src); err != nil {
-					return protocol.FSManageResponse{}, err
-				}
-			} else {
-				if err := os.Remove(src); err != nil {
-					return protocol.FSManageResponse{}, fmt.Errorf("directory not empty or cannot delete (set recursive=true for non-empty directories): %w", err)
-				}
+		if fi.IsDir() && !req.Recursive {
+			entries, readErr := os.ReadDir(src)
+			if readErr != nil {
+				return protocol.FSManageResponse{}, readErr
 			}
-		} else {
-			if err := os.Remove(src); err != nil {
-				return protocol.FSManageResponse{}, err
+			if len(entries) > 0 {
+				return protocol.FSManageResponse{}, errors.New("directory not empty (set recursive=true for non-empty directories)")
 			}
 		}
-		return protocol.FSManageResponse{Op: op, Src: src, Message: "deleted"}, nil
+		recycled, err := deleteToRecycleBin(src)
+		if err != nil {
+			return protocol.FSManageResponse{}, err
+		}
+		msg := "deleted"
+		if recycled {
+			msg = "moved to Windows Recycle Bin"
+		}
+		return protocol.FSManageResponse{Op: op, Src: src, Recycled: recycled, Message: msg}, nil
 
 	default:
 		return protocol.FSManageResponse{}, fmt.Errorf("unsupported fs_manage op %q (must be mkdir, move, copy, or delete)", req.Op)

@@ -1940,21 +1940,21 @@ async function txConfirmDelete(side) {
 
   const isLocal = side === "local";
   const hasDir = targets.some((e) => e.type === "dir");
+  const targetHost = peerDisplayByID(state.txTarget);
   const preview = targets.slice(0, 6).map((e) => `<div>${e.type === "dir" ? "📁 " : "📄 "}${esc(e.name)}</div>`).join("");
   const more = targets.length > 6 ? `<div class="muted-inline mt-6">${esc(t("modal_del_more", { n: targets.length - 6 }))}</div>` : "";
   const desc = isLocal
     ? t("modal_del_desc_local", { n: targets.length })
-    : t("modal_del_desc_remote", { n: targets.length });
+    : t("modal_del_desc_remote", { n: targets.length, host: targetHost });
 
   let warns = "";
   if (hasDir) warns += `<div class="modal-warn">${esc(t("modal_del_warn_dir"))}</div>`;
-  if (!isLocal) warns += `<div class="modal-warn">${esc(t("modal_del_warn_remote"))}</div>`;
 
-  const remoteLabel = t("tx_remote_target_lbl", { host: peerDisplayByID(state.txTarget) });
+  const remoteLabel = t("tx_remote_target_lbl", { host: targetHost });
   const ok = await openModal({
     title: t("modal_del_title"),
     badge: isLocal ? t("tx_local") : remoteLabel,
-    badgeClass: isLocal ? "tag-muted" : "tag-rose",
+    badgeClass: isLocal ? "tag-muted" : "tag-sky",
     bodyHTML: `<div>${esc(desc)}</div><div class="modal-file-list">${preview}${more}</div>${warns}`,
     okText: isLocal ? t("modal_del_btn_local") : t("modal_del_btn_remote"),
     okDanger: true,

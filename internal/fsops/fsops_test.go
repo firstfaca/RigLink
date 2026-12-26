@@ -363,3 +363,109 @@ func TestFullHostCriticalSystemPathPreCheck(t *testing.T) {
 		t.Fatalf("expected ErrPathDenied policy block for SAM before OS EvalSymlinks, got: %v", err)
 	}
 }
+
+func TestFSEditBatchAtomicOverlapAndRecycleBinAndImageHint(t *testing.T) {
+	dir := t.TempDir()
+	cfg := config.DefaultServerConfig()
+	cfg.AccessMode = config.AccessModeScoped
+	cfg.AllowedRoots = []string{dir}
+	svc := NewService(NewPolicy(cfg))
+
+	// 1. Multi-hunk atomic edits[] on UTF-8 BOM + CRLF file
+	fPath := filepath.Join(dir, "train.py")
+	orig := append(append([]byte(nil), utf8BOM...), []byte("lr = 1e-3\r\nepochs = 10\r\nbatch = 16\r\n")...)
+	if err := os.WriteFile(fPath, orig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mixing single old_text and edits[] must be rejected cleanly.
+	if _, err := svc.Edit(protocol.FSEditRequest{
+		Path:    fPath,
+		OldText: "lr = 1e-3",
+		NewText: "lr = 5e-4",
+		Edits:   []protocol.FSEditOp{{OldText: "epochs = 10", NewText: "epochs = 20"}},
+	}); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("expected conflict error when mixing old_text and edits[], got: %v", err)
+	}
+
+	// Overlapping edits must fail atomically WITHOUT modifying the file!
+	if _, err := svc.Edit(protocol.FSEditRequest{
+		Path: fPath,
+		Edits: []protocol.FSEditOp{
+			{OldText: "lr = 1e-3\nepochs = 10", NewText: "A"},
+			{OldText: "epochs = 10\nbatch = 16", NewText: "B"},
+		},
+	}); err == nil || !strings.Contains(err.Error(), "overlap") {
+		t.Fatalf("expected overlap rejection, got: %v", err)
+	}
+	afterOverlap, _ := os.ReadFile(fPath)
+	if !bytes.Equal(afterOverlap, orig) {
+		t.Fatal("file must remain untouched after overlap error")
+	}
+
+	// One failing edit in a batch must leave file completely untouched (all-or-nothing)!
+	if _, err := svc.Edit(protocol.FSEditRequest{
+		Path: fPath,
+		Edits: []protocol.FSEditOp{
+			{OldText: "lr = 1e-3", NewText: "lr = 2e-4"},
+			{OldText: "nonexistent = 99", NewText: "x = 1"},
+		},
+	}); err == nil || !strings.Contains(err.Error(), "edit[1]") {
+		t.Fatalf("expected edit[1] not found error, got: %v", err)
+	}
+	afterPartialFail, _ := os.ReadFile(fPath)
+	if !bytes.Equal(afterPartialFail, orig) {
+		t.Fatal("file must remain untouched when any edit in edits[] fails")
+	}
+
+	// Valid multi-hunk batch applies atomically, preserves BOM + CRLF, and creates 1 backup!
+	res, err := svc.Edit(protocol.FSEditRequest{
+		Path: fPath,
+		Edits: []protocol.FSEditOp{
+			{OldText: "batch = 16", NewText: "batch = 32"},
+			{OldText: "lr = 1e-3", NewText: "lr = 3e-4"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("batch fs_edit failed: %v", err)
+	}
+	if res.Replacements != 2 || res.LineEnding != "CRLF" || !res.HasBOM || res.BackupPath == "" {
+		t.Fatalf("unexpected batch fs_edit response: %+v", res)
+	}
+	gotBatch, _ := os.ReadFile(fPath)
+	wantBatch := append(append([]byte(nil), utf8BOM...), []byte("lr = 3e-4\r\nepochs = 10\r\nbatch = 32\r\n")...)
+	if !bytes.Equal(gotBatch, wantBatch) {
+		t.Fatalf("batch edit mismatch:\ngot:  %q\nwant: %q", string(gotBatch), string(wantBatch))
+	}
+
+	// 2. fs_read binary image rejection includes self-healing fs_transfer(download) hint!
+	imgPath := filepath.Join(dir, "loss_curve.png")
+	if err := os.WriteFile(imgPath, []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Read(protocol.FSReadRequest{Path: imgPath}); err == nil || !strings.Contains(err.Error(), "fs_transfer") {
+		t.Fatalf("expected fs_read on PNG to hint fs_transfer(download), got: %v", err)
+	}
+
+	// 3. fs_manage(delete) enforces recursive guard on non-empty dirs & moves to Windows Recycle Bin!
+	subDir := filepath.Join(dir, "to_recycle")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "item.txt"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Manage(protocol.FSManageRequest{Op: "delete", Src: subDir, Recursive: false}); err == nil || !strings.Contains(err.Error(), "not empty") {
+		t.Fatalf("expected non-empty dir error when recursive=false, got: %v", err)
+	}
+	delResp, err := svc.Manage(protocol.FSManageRequest{Op: "delete", Src: subDir, Recursive: true})
+	if err != nil {
+		t.Fatalf("fs_manage delete failed: %v", err)
+	}
+	if _, statErr := os.Stat(subDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected deleted directory to be gone, statErr=%v", statErr)
+	}
+	if runtime.GOOS == "windows" && !delResp.Recycled {
+		t.Fatalf("expected Recycled=true on Windows, got %+v", delResp)
+	}
+}

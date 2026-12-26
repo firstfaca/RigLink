@@ -140,6 +140,11 @@ func TestMCPStdioProtocolAndErrorForwarding(t *testing.T) {
 				t.Fatalf("tool %q schema missing optional target property", name)
 			}
 		}
+		if name == "fs_edit" {
+			if _, ok := props["edits"]; !ok {
+				t.Fatal("fs_edit schema missing edits[] batch property")
+			}
+		}
 		if name == "exec_cmd" {
 			if _, ok := props["conda_env"]; !ok {
 				t.Fatal("exec_cmd schema missing conda_env")

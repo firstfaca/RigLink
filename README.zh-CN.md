@@ -129,9 +129,9 @@
 | 文件系统 | `fs_list` | 紧凑过滤噪音列目录（`depth` 1–4、`glob`、`include_hidden`），默认跳过 `.git`/`node_modules`/`__pycache__`/`.venv`/`.riglink_bak` |
 | 文件系统 | `fs_read` | 带行号读取文本（`start_line`/`end_line`）、截断标记、自动拒绝二进制文件 |
 | 文件系统 | `fs_write` | 原子写入文本、保留 UTF-8 BOM 与 CRLF/LF、覆写前自动备份至 `.riglink_bak/` |
-| 文件系统 | `fs_edit` | 精确字符串替换（默认唯一匹配、支持 `replace_all`），保留 BOM 与行尾格式 |
+| 文件系统 | `fs_edit` | 单条（`old_text`/`new_text`）或批量多处（`edits[]`）统一原子精确替换，拦截重叠与部分失败，保留 BOM / 换行并备份至 `.riglink_bak/` |
 | 文件系统 | `fs_search` | 极速文本/正则搜索，自动跳过噪音目录、>2 MB 文件与常见权重/二进制扩展名（`.pt`/`.safetensors`/`.onnx` 等） |
-| 文件系统 | `fs_manage` | `mkdir` / `move` / `copy` / `delete`（支持 `recursive`） |
+| 文件系统 | `fs_manage` | `mkdir` / `move` / `copy` / `delete`（支持 `recursive`；Windows 下 `delete` 统一安全移入远端 Windows 回收站） |
 | 跨机传输 | `fs_transfer` | HTTP 原始二进制流 `upload`/`download`，支持端到端 SHA-256 校验（下载通过 HTTP Trailer 校验）、网络瞬断自动重连与 4 并发目录同步（绝不塞 base64 进 MCP 上下文） |
 | 短命令 | `exec_cmd` | 无状态短命令（`powershell`/`cmd`、`conda_env`、最长 120s），零竞态 Job Object + 25%/75% 头尾清洗输出 |
 | 异步长任务 | `job_start` | 按卡独立显存锁异步任务（`exclusive`/`shared`/`cpu_only`、可选 `gpu_index` 并自动注入 `CUDA_VISIBLE_DEVICES`、`required_vram_mb`、`conda_env`、`idempotency_key`、`wait_s` 0–10 秒） |
@@ -174,7 +174,7 @@ docker run -d --name riglink-coord --restart unless-stopped \
 
 ```powershell
 # 一键静态检查、全量测试、打包便携版 + 安装版 + Coord 并生成 SHA256SUMS.txt 与 release-manifest.json
-.\scripts\build.ps1 -Version v0.3.1
+.\scripts\build.ps1 -Version v0.3.2
 
 # 或直接运行测试与编译 riglink.exe
 go test -count=1 ./...
