@@ -586,15 +586,18 @@ func (s *HostServer) handleFSUpload(w http.ResponseWriter, r *http.Request) {
 	written, copyErr := io.Copy(io.MultiWriter(tmp, chunkHasher), r.Body)
 	if copyErr != nil {
 		_ = tmp.Close()
+		s.recordAudit(r, "fs_upload", resolved, false, "upload stream interrupted: "+copyErr.Error())
 		writeErr(w, http.StatusBadRequest, "upload stream interrupted: "+copyErr.Error(), "upload_error")
 		return
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
+		s.recordAudit(r, "fs_upload", resolved, false, "sync uploaded file: "+err.Error())
 		writeErr(w, http.StatusInternalServerError, "sync uploaded file: "+err.Error(), "internal_error")
 		return
 	}
 	if err := tmp.Close(); err != nil {
+		s.recordAudit(r, "fs_upload", resolved, false, "close uploaded file: "+err.Error())
 		writeErr(w, http.StatusInternalServerError, "close uploaded file: "+err.Error(), "internal_error")
 		return
 	}
@@ -625,13 +628,16 @@ func (s *HostServer) handleFSUpload(w http.ResponseWriter, r *http.Request) {
 	if wantSHA := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Expected-SHA256"))); wantSHA != "" && wantSHA != gotSHA {
 		_ = os.Remove(tmpPath)
 		s.untrackUploadPart(tmpPath)
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("sha256 mismatch: got %s, expected %s", gotSHA, wantSHA), "checksum_mismatch")
+		msg := fmt.Sprintf("sha256 mismatch: got %s, expected %s", gotSHA, wantSHA)
+		s.recordAudit(r, "fs_upload", resolved, false, msg)
+		writeErr(w, http.StatusBadRequest, msg, "checksum_mismatch")
 		return
 	}
 
 	// Restore normal visibility before atomic rename so the final file is never hidden.
 	setFileHidden(tmpPath, false)
-	if err := os.Rename(tmpPath, resolved); err != nil {
+	if err := config.RenameOverwrite(tmpPath, resolved); err != nil {
+		s.recordAudit(r, "fs_upload", resolved, false, "commit uploaded file: "+err.Error())
 		writeErr(w, http.StatusInternalServerError, "commit uploaded file: "+err.Error(), "internal_error")
 		return
 	}

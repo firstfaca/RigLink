@@ -32,8 +32,37 @@ const txState = {
   remote: { path: "", parent: "", history: [], entries: [], selected: new Set(), filter: "", sortKey: "name", sortDir: 1 },
 };
 
-// Custom modal promise controller
+// Custom modal promise controllers
 let modalResolve = null;
+let conflictResolve = null;
+
+function openConflictModal(itemName) {
+  return new Promise((resolve) => {
+    conflictResolve = resolve;
+    document.getElementById("conflict-title").textContent = t("conflict_modal_title");
+    document.getElementById("conflict-msg").textContent = t("conflict_modal_msg", { name: itemName });
+    const chk = document.getElementById("conflict-apply-all");
+    if (chk) chk.checked = false;
+    document.getElementById("conflict-btn-skip").textContent = t("conflict_btn_skip");
+    document.getElementById("conflict-btn-overwrite").textContent = t("conflict_btn_overwrite");
+    document.getElementById("conflict-btn-rename").textContent = t("conflict_btn_rename");
+    document.getElementById("conflict-backdrop").classList.remove("hidden");
+    setTimeout(() => {
+      document.getElementById("conflict-btn-overwrite")?.focus();
+    }, 10);
+  });
+}
+
+function resolveConflictModal(action) {
+  const chk = document.getElementById("conflict-apply-all");
+  const applyAll = !!(chk && chk.checked);
+  document.getElementById("conflict-backdrop").classList.add("hidden");
+  const r = conflictResolve;
+  conflictResolve = null;
+  if (r) {
+    r(action ? { action, applyAll } : null);
+  }
+}
 
 function openModal({ title, badge, badgeClass, bodyHTML, inputValue, inputPlaceholder, okText, okDanger, focusCancel }) {
   return new Promise((resolve) => {
@@ -97,6 +126,7 @@ function confirmModal() {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     closeCtxMenu();
+    if (conflictResolve) resolveConflictModal(null);
     if (modalResolve) closeModal(null);
   } else if (e.key === "Enter" && modalResolve && !document.getElementById("modal-input-wrap").classList.contains("hidden")) {
     e.preventDefault();
@@ -283,8 +313,6 @@ function renderOverviewDynamic() {
     if (launchWrap && data.autostart_supported === false) launchWrap.classList.add("hidden");
     const asChk = document.getElementById("pref-autostart-host");
     if (asChk) asChk.checked = !!data.prefs.autostart_host;
-    const conflictSel = document.getElementById("tx-conflict-select");
-    if (conflictSel && data.prefs.transfer_conflict) conflictSel.value = data.prefs.transfer_conflict;
   }
 
   peerCount.textContent = `${enabledPeers.length}/${peers.length}`;
@@ -831,15 +859,6 @@ async function saveAutoStartHostPref(enabled) {
   } catch (e) {
     const chk = document.getElementById("pref-autostart-host");
     if (chk) chk.checked = !enabled;
-    toast(t("toast_op_fail", { err: e.message }));
-  }
-}
-
-async function saveConflictPref(mode) {
-  try {
-    const p = await api("/ui/api/prefs", { method: "POST", body: JSON.stringify({ transfer_conflict: mode }) });
-    if (state.overview) state.overview.prefs = p;
-  } catch (e) {
     toast(t("toast_op_fail", { err: e.message }));
   }
 }
@@ -2057,16 +2076,31 @@ async function startSelectedTransfer(direction) {
   const targetDir = txState[dstSide].path;
   if (!targetDir) return toast(t("toast_need_dst_dir"));
 
-  const items = st.entries
-    .filter((e) => st.selected.has(e.path))
-    .map((e) => ({ path: e.path, name: e.name }));
-  if (!items.length) return;
+  const selectedEntries = st.entries.filter((e) => st.selected.has(e.path));
+  if (!selectedEntries.length) return;
 
-  const conflict = document.getElementById("tx-conflict-select")?.value || "overwrite";
+  const dstNames = new Set((txState[dstSide].entries || []).map((e) => (e.name || "").toLowerCase()));
+  let applyAllAction = "";
+  const items = [];
+  for (const e of selectedEntries) {
+    let itemConflict = "overwrite";
+    if (dstNames.has((e.name || "").toLowerCase())) {
+      if (applyAllAction) {
+        itemConflict = applyAllAction;
+      } else {
+        const choice = await openConflictModal(e.name);
+        if (!choice) return;
+        itemConflict = choice.action;
+        if (choice.applyAll) applyAllAction = choice.action;
+      }
+    }
+    items.push({ path: e.path, name: e.name, conflict: itemConflict });
+  }
+
   try {
     await api("/ui/api/transfers/start", {
       method: "POST",
-      body: JSON.stringify({ target: state.txTarget || "", direction, target_dir: targetDir, conflict, items }),
+      body: JSON.stringify({ target: state.txTarget || "", direction, target_dir: targetDir, conflict: "overwrite", items }),
     });
     st.selected.clear();
     document.getElementById(`tx-${srcSide}-all`).checked = false;

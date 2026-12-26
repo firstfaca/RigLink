@@ -2,6 +2,16 @@
 
 All notable changes to RigLink will be documented in this file.
 
+## [v0.3.4] - 2026-12-26
+
+### Fixed & Improved
+- **Windows ReadOnly Overwrite Support (`.git` Folders & Protected Objects)**:
+  - Added `config.RenameOverwrite` ([config.go](internal/config/config.go)) and applied it across upload commits ([server.go](internal/server/server.go)), download commits ([client/transfer.go](internal/client/transfer.go)), atomic writes, and `fs_manage` move/copy ([fsops.go](internal/fsops/fsops.go)). When overwriting an existing Windows `ReadOnly` file (such as `.git/objects/*`), RigLink now clears the ReadOnly attribute and completes the atomic rename cleanly without `Access is denied`.
+- **On-Demand File Transfer Conflict Prompt Modal**:
+  - Removed the static conflict-policy dropdown from the File Transfer queue toolbar ([index.html](internal/webui/static/index.html), [app.js](internal/webui/static/app.js), [i18n.js](internal/webui/static/i18n.js)) and replaced it with a clean on-demand prompt dialog whenever sending items whose names already exist at the destination — allowing per-item or batch (`Apply to all files`) choice of **Skip**, **Overwrite**, or **Auto Rename**, backed by per-item conflict support in `/ui/api/transfers/start` ([webui/transfer.go](internal/webui/transfer.go)).
+- **Upload Failure Audit Logging**:
+  - Recorded failed upload errors (`ok: false` with detailed reason) in the host security audit log ([server.go](internal/server/server.go)) while keeping transfer queue rows clean and compact.
+
 ## [v0.3.3] - 2026-12-26
 
 ### Fixed & Improved

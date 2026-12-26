@@ -505,4 +505,26 @@ func TestCentralizedBackupRootZeroRepoPollution(t *testing.T) {
 	if raw, err := os.ReadFile(res.BackupPath); err != nil || string(raw) != "lr = 1e-3\n" {
 		t.Fatalf("centralized backup content mismatch: raw=%q err=%v", string(raw), err)
 	}
+
+	// Overwriting a ReadOnly destination file via fs_write, fs_manage(move), and fs_manage(copy) succeeds on Windows.
+	roFile := filepath.Join(repoDir, "readonly_obj")
+	if err := os.WriteFile(roFile, []byte("v1"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(roFile, 0o444)
+	if _, err := svc.Write(protocol.FSWriteRequest{Path: roFile, Content: "v2"}); err != nil {
+		t.Fatalf("fs_write overwrite onto ReadOnly file failed: %v", err)
+	}
+	_ = os.Chmod(roFile, 0o444)
+	srcCopy := filepath.Join(repoDir, "src_copy")
+	if err := os.WriteFile(srcCopy, []byte("v3"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Manage(protocol.FSManageRequest{Op: "copy", Src: srcCopy, Dst: roFile}); err != nil {
+		t.Fatalf("fs_manage copy onto ReadOnly file failed: %v", err)
+	}
+	_ = os.Chmod(roFile, 0o444)
+	if _, err := svc.Manage(protocol.FSManageRequest{Op: "move", Src: srcCopy, Dst: roFile}); err != nil {
+		t.Fatalf("fs_manage move onto ReadOnly file failed: %v", err)
+	}
 }

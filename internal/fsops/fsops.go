@@ -769,7 +769,7 @@ func (s *Service) Manage(req protocol.FSManageRequest) (protocol.FSManageRespons
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return protocol.FSManageResponse{}, err
 		}
-		if err := os.Rename(src, dst); err != nil {
+		if err := config.RenameOverwrite(src, dst); err != nil {
 			if errCopy := s.copyPath(src, dst, true); errCopy != nil {
 				return protocol.FSManageResponse{}, fmt.Errorf("move failed (%v; cross-volume fallback failed: %w)", err, errCopy)
 			}
@@ -1039,6 +1039,12 @@ func copyFile(src, dst string, perm os.FileMode) error {
 	defer in.Close()
 
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil && runtime.GOOS == "windows" {
+		if fi, statErr := os.Stat(dst); statErr == nil && !fi.IsDir() {
+			_ = os.Chmod(dst, 0o666)
+			out, err = os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+		}
+	}
 	if err != nil {
 		return err
 	}

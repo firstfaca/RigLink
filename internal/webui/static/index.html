@@ -20,7 +20,7 @@
         </div>
         <div class="brand-name">
           <span>RigLink</span>
-          <span class="ver" id="sb-version">v0.3.3</span>
+          <span class="ver" id="sb-version">v0.3.4</span>
         </div>
       </div>
 
@@ -479,11 +479,6 @@
               <span class="muted-inline" id="tx-queue-summary">已传输 0 个任务</span>
             </div>
             <div class="row-gap">
-              <select id="tx-conflict-select" class="input input-xs" onchange="saveConflictPref(this.value)" data-i18n-title="tx_conflict_title" title="同名文件处理策略">
-                <option value="overwrite" data-i18n="tx_conflict_overwrite">同名：覆盖</option>
-                <option value="skip" data-i18n="tx_conflict_skip">同名：跳过</option>
-                <option value="rename" data-i18n="tx_conflict_rename">同名：自动重命名</option>
-              </select>
               <button class="btn-ghost btn-xs" onclick="pauseTransfers('all')" data-i18n="tx_pause_all">⏸ 全部暂停</button>
               <button class="btn-ghost btn-xs" onclick="resumeTransfers('all')" data-i18n="tx_resume_all">▶ 全部继续</button>
               <button class="btn-ghost btn-xs" onclick="cancelTransfers('all')" data-i18n="tx_cancel_all">✕ 全部取消</button>
@@ -788,6 +783,37 @@
       <div class="modal-actions">
         <button id="modal-btn-cancel" class="btn-outline btn-sm" onclick="closeModal(null)">取消</button>
         <button id="modal-btn-ok" class="btn-primary btn-sm" onclick="confirmModal()">确认</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- On-Demand File/Folder Conflict Prompt Modal -->
+  <div id="conflict-backdrop" class="modal-backdrop hidden" onclick="if(event.target===this) resolveConflictModal(null)">
+    <div class="modal-card conflict-modal" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <h3 id="conflict-title" data-i18n="conflict_modal_title">提示</h3>
+        <button class="modal-x" onclick="resolveConflictModal(null)" aria-label="Close">✕</button>
+      </div>
+      <div class="conflict-body">
+        <div class="conflict-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="34" height="34">
+            <path d="M12 2.5L22 20.5H2L12 2.5Z" fill="#f2c94c" stroke="#c7911d" stroke-width="1.35" stroke-linejoin="round"/>
+            <path d="M12 9.2v5" stroke="#3a2a1d" stroke-width="2" stroke-linecap="round"/>
+            <circle cx="12" cy="17.2" r="1.15" fill="#3a2a1d"/>
+          </svg>
+        </div>
+        <div class="conflict-copy">
+          <div id="conflict-msg" class="conflict-msg"></div>
+          <label class="conflict-apply-all">
+            <input type="checkbox" id="conflict-apply-all" />
+            <span data-i18n="conflict_apply_all">应用到全部文件</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button id="conflict-btn-skip" class="btn-outline btn-sm" onclick="resolveConflictModal('skip')" data-i18n="conflict_btn_skip">跳过</button>
+        <button id="conflict-btn-overwrite" class="btn-primary btn-sm" onclick="resolveConflictModal('overwrite')" data-i18n="conflict_btn_overwrite">覆盖</button>
+        <button id="conflict-btn-rename" class="btn-outline btn-sm" onclick="resolveConflictModal('rename')" data-i18n="conflict_btn_rename">自动重命名</button>
       </div>
     </div>
   </div>

@@ -1033,8 +1033,9 @@ func (s *Server) handleTransfersStart(w http.ResponseWriter, r *http.Request) {
 		TargetDir string `json:"target_dir"`
 		Conflict  string `json:"conflict"` // overwrite | skip | rename
 		Items     []struct {
-			Path string `json:"path"`
-			Name string `json:"name"`
+			Path     string `json:"path"`
+			Name     string `json:"name"`
+			Conflict string `json:"conflict,omitempty"`
 		} `json:"items"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&req); err != nil {
@@ -1052,11 +1053,11 @@ func (s *Server) handleTransfersStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	conflict := strings.TrimSpace(req.Conflict)
-	if conflict == "" {
-		conflict = config.LoadUIPrefs(s.layout.PrefsFile()).TransferConflict
+	defaultConflict := strings.TrimSpace(req.Conflict)
+	if defaultConflict == "" {
+		defaultConflict = config.LoadUIPrefs(s.layout.PrefsFile()).TransferConflict
 	}
-	conflict = config.NormalizeConflictPolicy(conflict)
+	defaultConflict = config.NormalizeConflictPolicy(defaultConflict)
 
 	created := make([]TransferTask, 0, len(req.Items))
 	for _, it := range req.Items {
@@ -1068,12 +1069,16 @@ func (s *Server) handleTransfersStart(w http.ResponseWriter, r *http.Request) {
 		if name == "" {
 			name = filepath.Base(src)
 		}
+		itemConflict := defaultConflict
+		if c := strings.TrimSpace(it.Conflict); c != "" {
+			itemConflict = config.NormalizeConflictPolicy(c)
+		}
 		if dir == "upload" {
 			remoteDst := strings.TrimRight(targetDir, `\/`) + `\` + name
-			created = append(created, s.transfers.EnqueueForTarget(entry.ID, entry.DisplayName(), "upload", name, src, remoteDst, conflict))
+			created = append(created, s.transfers.EnqueueForTarget(entry.ID, entry.DisplayName(), "upload", name, src, remoteDst, itemConflict))
 		} else {
 			localDst := filepath.Join(targetDir, name)
-			created = append(created, s.transfers.EnqueueForTarget(entry.ID, entry.DisplayName(), "download", name, localDst, src, conflict))
+			created = append(created, s.transfers.EnqueueForTarget(entry.ID, entry.DisplayName(), "download", name, localDst, src, itemConflict))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"enqueued": created})

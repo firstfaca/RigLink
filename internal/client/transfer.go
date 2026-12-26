@@ -1078,7 +1078,7 @@ func (c *Client) downloadSingleFile(
 	if err := tmp.Close(); err != nil {
 		return "", false, err
 	}
-	if err := os.Rename(partPath, targetLocal); err != nil {
+	if err := config.RenameOverwrite(partPath, targetLocal); err != nil {
 		return "", false, err
 	}
 	cleanup = false

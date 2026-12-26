@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 )
 
@@ -305,9 +306,29 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	_ = os.Chmod(tmpPath, perm)
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := RenameOverwrite(tmpPath, path); err != nil {
 		return err
 	}
 	cleanup = false
 	return nil
+}
+
+// RenameOverwrite atomically moves src onto dst. On Windows, os.Rename fails
+// with "Access is denied" when dst already exists with FILE_ATTRIBUTE_READONLY
+// (common inside .git/objects/* and .git/objects/pack/*), so on Windows it
+// clears the ReadOnly attribute on dst and retries the rename cleanly.
+func RenameOverwrite(src, dst string) error {
+	err := os.Rename(src, dst)
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	if fi, statErr := os.Stat(dst); statErr == nil && !fi.IsDir() {
+		_ = os.Chmod(dst, 0o666)
+		if retryErr := os.Rename(src, dst); retryErr == nil {
+			return nil
+		} else {
+			return retryErr
+		}
+	}
+	return err
 }

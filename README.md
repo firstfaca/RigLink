@@ -176,7 +176,7 @@ Requires Go 1.22+ (and [Inno Setup 6](https://jrsoftware.org/isinfo.php) if buil
 
 ```powershell
 # Run go vet, full test suite, package Portable + Installer + Coord, and generate SHA256SUMS.txt & release-manifest.json
-.\scripts\build.ps1 -Version v0.3.3
+.\scripts\build.ps1 -Version v0.3.4
 
 # Or run tests / build riglink.exe directly
 go test -count=1 ./...

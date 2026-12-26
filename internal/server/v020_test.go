@@ -175,6 +175,39 @@ func TestV020ResumableTransferConflictSpeedtestSuspendAndAudit(t *testing.T) {
 		t.Fatalf("expected auto-renamed remote file %s='v2', got %q err=%v", renamedRemote, string(b), err)
 	}
 
+	// 2b. Overwriting an existing ReadOnly destination file (e.g. Windows .git/objects/*)
+	// must succeed cleanly for BOTH upload and download without "Access is denied".
+	roRemote := filepath.Join(workDir, ".git", "objects", "40", "b544936a00fd991d60ecf1de49a7d47b1ea29e")
+	if err := os.MkdirAll(filepath.Dir(roRemote), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(roRemote, []byte("old-ro-git-object"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(roRemote, 0o444)
+	roLocalSrc := filepath.Join(localDir, "ro_new_obj")
+	if err := os.WriteFile(roLocalSrc, []byte("new-git-object-v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.UploadPathWithOptions(ctx, roLocalSrc, roRemote, client.TransferOptions{Conflict: config.ConflictOverwrite}); err != nil {
+		t.Fatalf("upload overwrite onto ReadOnly destination failed: %v", err)
+	}
+	if got, err := os.ReadFile(roRemote); err != nil || string(got) != "new-git-object-v2" {
+		t.Fatalf("ReadOnly upload overwrite content mismatch: got=%q err=%v", string(got), err)
+	}
+
+	roLocalDst := filepath.Join(localDir, "ro_dl_target")
+	if err := os.WriteFile(roLocalDst, []byte("old-local-ro"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(roLocalDst, 0o444)
+	if _, err := cli.DownloadPathWithOptions(ctx, roRemote, roLocalDst, client.TransferOptions{Conflict: config.ConflictOverwrite}); err != nil {
+		t.Fatalf("download overwrite onto ReadOnly local destination failed: %v", err)
+	}
+	if got, err := os.ReadFile(roLocalDst); err != nil || string(got) != "new-git-object-v2" {
+		t.Fatalf("ReadOnly download overwrite content mismatch: got=%q err=%v", string(got), err)
+	}
+
 	// 3. Resumable offset download: pre-seed first 256 KiB of .part file locally, then resume.
 	dlLocal := filepath.Join(localDir, "weights_dl.bin")
 	dlTaskID := "tx-dl-resume"
