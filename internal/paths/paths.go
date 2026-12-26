@@ -60,6 +60,7 @@ func (l Layout) PeersFile() string           { return filepath.Join(l.BaseDir, "
 func (l Layout) AuditFile() string           { return filepath.Join(l.BaseDir, "audit.jsonl") }
 func (l Layout) PrefsFile() string           { return filepath.Join(l.BaseDir, "ui-prefs.json") }
 func (l Layout) InstalledMarkerFile() string { return filepath.Join(l.BaseDir, ".riglink-installed") }
+func (l Layout) BackupsDir() string          { return filepath.Join(l.BaseDir, "backups") }
 func (l Layout) JobsDir() string             { return filepath.Join(l.BaseDir, "jobs") }
 func (l Layout) JobDir(id string) string {
 	return filepath.Join(l.JobsDir(), id)

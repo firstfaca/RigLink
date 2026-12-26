@@ -221,17 +221,50 @@ func TestV020ResumableTransferConflictSpeedtestSuspendAndAudit(t *testing.T) {
 	if err := tokens.SetSuspended(pairResp.ClientID, false); err != nil {
 		t.Fatalf("unsuspend failed: %v", err)
 	}
-	if _, err := cli.Ping(ctx); err != nil {
+	pingResp, err := cli.Ping(ctx)
+	if err != nil {
 		t.Fatalf("expected ping to succeed after resume, got %v", err)
 	}
+	if pingResp.Version == "" {
+		t.Fatalf("expected ping response to include host version, got %+v", pingResp)
+	}
 
-	// 6. Verify audit log captured key actions including auth_blocked, fs_upload, fs_download, speedtest.
+	// 5b. AbortRemoteUpload cleanly deletes remote .riglink-up-<id>.part and records audit entry.
+	abortRemote := filepath.Join(workDir, "aborted.bin")
+	abortID := "deadbeef1122334455667788"
+	abortPart := filepath.Join(workDir, ".riglink-up-"+abortID+".part")
+	if err := os.WriteFile(abortPart, []byte("partial-chunk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := cli.AbortRemoteUpload(ctx, abortRemote, abortID); err != nil {
+		t.Fatalf("AbortRemoteUpload failed: %v", err)
+	}
+	if _, statErr := os.Stat(abortPart); !os.IsNotExist(statErr) {
+		t.Fatalf("expected aborted upload .part to be removed, statErr=%v", statErr)
+	}
+
+	// Stale upload part cleaner removes tracked .part files older than maxAge.
+	stalePart := filepath.Join(workDir, ".riglink-up-stale999.part")
+	if err := os.WriteFile(stalePart, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-48 * time.Hour)
+	_ = os.Chtimes(stalePart, oldTime, oldTime)
+	hostSrv.trackUploadPart(stalePart)
+	if cleaned := hostSrv.CleanupStaleUploadParts(24 * time.Hour); cleaned != 1 {
+		t.Fatalf("expected 1 stale upload part cleaned, got %d", cleaned)
+	}
+	if _, statErr := os.Stat(stalePart); !os.IsNotExist(statErr) {
+		t.Fatalf("expected stale part removed, statErr=%v", statErr)
+	}
+
+	// 6. Verify audit log captured key actions including auth_blocked, fs_upload, fs_upload_abort, fs_download, speedtest.
 	entries := auditLog.List(50)
 	seen := map[string]bool{}
 	for _, e := range entries {
 		seen[e.Action] = true
 	}
-	for _, wantAct := range []string{"pair", "fs_upload", "fs_download", "speedtest_dl", "speedtest_ul", "auth_blocked"} {
+	for _, wantAct := range []string{"pair", "fs_upload", "fs_upload_abort", "fs_download", "speedtest_dl", "speedtest_ul", "auth_blocked"} {
 		if !seen[wantAct] {
 			t.Fatalf("expected audit action %q in %+v", wantAct, seen)
 		}

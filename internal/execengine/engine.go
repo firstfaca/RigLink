@@ -147,7 +147,12 @@ func (e *Engine) BuildSpecWithEnv(command, cwd, shellName, condaEnv string, extr
 			}
 			utf8Script := "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; " +
 				"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " +
-				"$OutputEncoding = [System.Text.Encoding]::UTF8; " + command
+				"$OutputEncoding = [System.Text.Encoding]::UTF8; " +
+				"$global:LASTEXITCODE = 0\n" +
+				strings.TrimRight(command, "\r\n") + "\n" +
+				"$__rl_ok = $?\n" +
+				"if (-not $__rl_ok) { if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; exit 1 }\n" +
+				"exit 0"
 			spec.AppPath = psBin
 			spec.CommandLine = escapeCommandLine(
 				psBin,
@@ -273,16 +278,20 @@ func (e *Engine) resolveCwd(cwd string) (string, error) {
 		}
 		return abs, nil
 	}
-	for _, root := range e.cfg.AllowedRoots {
-		if info, err := os.Stat(root); err == nil && info.IsDir() {
-			return root, nil
+	if e.cfg.AccessMode == config.AccessModeScoped {
+		for _, root := range e.cfg.AllowedRoots {
+			if info, err := os.Stat(root); err == nil && info.IsDir() {
+				return root, nil
+			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if info, statErr := os.Stat(home); statErr == nil && info.IsDir() {
+			return home, nil
 		}
 	}
 	if e.baseDir != "" {
 		return e.baseDir, nil
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		return home, nil
 	}
 	return ".", nil
 }

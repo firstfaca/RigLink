@@ -14,6 +14,7 @@ import (
 
 	"riglink/internal/config"
 	"riglink/internal/protocol"
+	"riglink/internal/version"
 )
 
 // GPUProber allows injecting a mock GPU status reader in tests.
@@ -92,6 +93,7 @@ func (c *Collector) HostInfo(ctx context.Context, refreshEnvs bool, jobSummary p
 	resp := protocol.HostInfoResponse{
 		DeviceID:         c.cfg.DeviceID,
 		HostName:         c.cfg.HostName,
+		Version:          version.Version,
 		OS:               runtime.GOOS,
 		Arch:             runtime.GOARCH,
 		NumCPU:           runtime.NumCPU(),
@@ -256,7 +258,11 @@ func (p *NvidiaSMIProber) ProbeGPU(ctx context.Context) protocol.GPUStatus {
 					continue
 				}
 			}
-			if proc.UsedMB > 0 {
+			// Always report processes with explicit VRAM usage. Under Windows WDDM,
+			// nvidia-smi often reports [N/A] (0 MB) even for active CUDA training
+			// processes like python.exe — only fold known desktop/GUI/system noise
+			// processes into DesktopProcessCount so real compute workloads stay visible.
+			if proc.UsedMB > 0 || !isWindowsDesktopNoiseProcess(proc.ProcessName) {
 				gpus[targetIdx].Processes = append(gpus[targetIdx].Processes, proc)
 			} else {
 				gpus[targetIdx].DesktopProcessCount++
@@ -425,6 +431,58 @@ func ParseNvidiaSMIComputeApps(csvOut string) []protocol.GPUProcess {
 		})
 	}
 	return procs
+}
+
+// windowsDesktopNoiseProcs lists common Windows GUI/shell/browser/overlay
+// processes that attach to WDDM GPUs with [N/A] VRAM usage and should be
+// folded into DesktopProcessCount rather than cluttering compute process lists.
+var windowsDesktopNoiseProcs = map[string]bool{
+	"dwm.exe":                       true,
+	"csrss.exe":                     true,
+	"explorer.exe":                  true,
+	"shellhost.exe":                 true,
+	"shellexperiencehost.exe":       true,
+	"startmenuexperiencehost.exe":   true,
+	"searchhost.exe":                true,
+	"searchapp.exe":                 true,
+	"textinputhost.exe":             true,
+	"applicationframehost.exe":      true,
+	"crossdeviceresume.exe":         true,
+	"systemsettings.exe":            true,
+	"lockapp.exe":                   true,
+	"widgetservice.exe":             true,
+	"widgets.exe":                   true,
+	"phoneexperiencehost.exe":       true,
+	"windowsterminal.exe":           true,
+	"conhost.exe":                   true,
+	"sihost.exe":                    true,
+	"runtimebroker.exe":             true,
+	"taskmgr.exe":                   true,
+	"snippingtool.exe":              true,
+	"screenclippinghost.exe":        true,
+	"msedge.exe":                    true,
+	"msedgewebview2.exe":            true,
+	"chrome.exe":                    true,
+	"firefox.exe":                   true,
+	"code.exe":                      true,
+	"nvidia overlay.exe":            true,
+	"nvcontainer.exe":               true,
+	"nvdisplay.container.exe":       true,
+	"steamwebhelper.exe":            true,
+	"discord.exe":                   true,
+	"wechat.exe":                    true,
+	"qq.exe":                        true,
+	"lark.exe":                      true,
+	"feishu.exe":                    true,
+	"riglink.exe":                   true,
+}
+
+func isWindowsDesktopNoiseProcess(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(filepath.Base(name)))
+	if low == "" || low == "." || strings.HasPrefix(low, "[") {
+		return true
+	}
+	return windowsDesktopNoiseProcs[low]
 }
 
 func parseIntRelaxed(s string) int {

@@ -5,10 +5,92 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 	"time"
 )
+
+const maxSavedEndpoints = 8
+
+// NormalizeEndpoints deduplicates, prunes loopback addresses when a remote
+// non-loopback endpoint is primary, and caps saved endpoints to prevent
+// Windows SLAAC IPv6 privacy address bloat while preserving IPv4 diversity.
+func NormalizeEndpoints(endpoints []string) []string {
+	seen := make(map[string]bool, len(endpoints))
+	clean := make([]string, 0, len(endpoints))
+	hasNonLoopback := false
+	for _, ep := range endpoints {
+		ep = strings.TrimSpace(ep)
+		if ep == "" || seen[ep] {
+			continue
+		}
+		seen[ep] = true
+		clean = append(clean, ep)
+		if !isLoopbackEndpoint(ep) {
+			hasNonLoopback = true
+		}
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+
+	// Only strip loopback (127.0.0.1 / ::1) when the primary endpoint is non-loopback,
+	// so local single-machine loopback pairing/testing stays intact.
+	dropLoopback := hasNonLoopback && !isLoopbackEndpoint(clean[0])
+	filtered := make([]string, 0, len(clean))
+	for _, ep := range clean {
+		if dropLoopback && isLoopbackEndpoint(ep) {
+			continue
+		}
+		filtered = append(filtered, ep)
+	}
+	if len(filtered) <= maxSavedEndpoints {
+		return filtered
+	}
+
+	// Keep the top endpoints up to maxSavedEndpoints, reserving 1 slot for the
+	// first LAN IPv4 address if all top slots would otherwise be IPv6.
+	out := append([]string(nil), filtered[:maxSavedEndpoints]...)
+	hasV4 := false
+	for _, ep := range out {
+		if isIPv4Endpoint(ep) {
+			hasV4 = true
+			break
+		}
+	}
+	if !hasV4 {
+		for _, ep := range filtered[maxSavedEndpoints:] {
+			if isIPv4Endpoint(ep) {
+				out[len(out)-1] = ep
+				break
+			}
+		}
+	}
+	return out
+}
+
+func isLoopbackEndpoint(ep string) bool {
+	host, _, err := net.SplitHostPort(ep)
+	if err != nil {
+		host = ep
+	}
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func isIPv4Endpoint(ep string) bool {
+	host, _, err := net.SplitHostPort(ep)
+	if err != nil {
+		host = ep
+	}
+	ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]"))
+	return ip != nil && ip.To4() != nil
+}
 
 // PeerEntry represents one saved workstation inside peers.json.
 type PeerEntry struct {
@@ -169,6 +251,12 @@ func LoadPeersBook(peersPath, legacyPeerPath string) (PeersBook, error) {
 		}
 	}
 
+	// Normalize saved endpoints on load so bloated legacy peers.json files
+	// trim stale IPv6 privacy addresses and extraneous 127.0.0.1 entries immediately.
+	for i := range book.Peers {
+		book.Peers[i].Endpoints = NormalizeEndpoints(book.Peers[i].Endpoints)
+	}
+
 	// Ensure ActiveID always points to an existing ENABLED peer when at least one is enabled.
 	if active, ok := book.Active(); ok {
 		book.ActiveID = active.ID
@@ -201,6 +289,7 @@ func SavePeersBook(peersPath, legacyPeerPath string, book PeersBook) error {
 
 // UpsertPeer inserts or updates a paired workstation and marks it active.
 func (b *PeersBook) UpsertPeer(pc PeerConfig, alias string) PeerEntry {
+	pc.Endpoints = NormalizeEndpoints(pc.Endpoints)
 	entry := PeerEntryFromConfig(pc, alias)
 	entry.LastSeenAt = time.Now().UTC()
 	for i := range b.Peers {
@@ -297,10 +386,11 @@ func (b *PeersBook) Remove(id string) error {
 
 // UpdateEndpoints merges newly discovered reachable endpoints into the matching workstation.
 func (b *PeersBook) UpdateEndpoints(id string, endpoints []string) bool {
+	norm := NormalizeEndpoints(endpoints)
 	for i := range b.Peers {
 		if b.Peers[i].ID == id || b.Peers[i].DeviceID == id {
-			if len(endpoints) > 0 {
-				b.Peers[i].Endpoints = append([]string(nil), endpoints...)
+			if len(norm) > 0 {
+				b.Peers[i].Endpoints = norm
 				b.Peers[i].LastSeenAt = time.Now().UTC()
 				return true
 			}

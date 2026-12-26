@@ -76,6 +76,7 @@ func StartRuntime(layout paths.Layout, onLog func(string)) (*Runtime, error) {
 
 	fsPolicy := fsops.NewPolicy(cfg)
 	fsSvc := fsops.NewService(fsPolicy)
+	fsSvc.SetBackupRoot(layout.BackupsDir())
 
 	engine, err := execengine.NewEngine(cfg, layout.BaseDir)
 	if err != nil {
@@ -142,6 +143,21 @@ func StartRuntime(layout paths.Layout, onLog func(string)) (*Runtime, error) {
 	pairing.SetEventCallback(func(ev string) {
 		rt.logf("[PAIR] %s", ev)
 	})
+
+	go func() {
+		ticker := time.NewTicker(30 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if removed := hostSrv.CleanupStaleUploadParts(24 * time.Hour); removed > 0 {
+					rt.logf("[UPLOAD] Cleaned %d stale partial upload file(s)", removed)
+				}
+			}
+		}
+	}()
 
 	if cfg.UDPDiscoveryPort > 0 {
 		go func() {

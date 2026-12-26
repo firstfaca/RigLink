@@ -469,3 +469,40 @@ func TestFSEditBatchAtomicOverlapAndRecycleBinAndImageHint(t *testing.T) {
 		t.Fatalf("expected Recycled=true on Windows, got %+v", delResp)
 	}
 }
+
+func TestCentralizedBackupRootZeroRepoPollution(t *testing.T) {
+	base := t.TempDir()
+	repoDir := filepath.Join(base, "my_git_repo")
+	backupRoot := filepath.Join(base, "riglink_backups")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(repoDir, "train.py")
+	if err := os.WriteFile(target, []byte("lr = 1e-3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.DefaultServerConfig()
+	cfg.AccessMode = config.AccessModeScoped
+	cfg.AllowedRoots = []string{repoDir}
+	svc := NewService(NewPolicy(cfg))
+	svc.SetBackupRoot(backupRoot)
+
+	res, err := svc.Edit(protocol.FSEditRequest{
+		Path:    target,
+		OldText: "lr = 1e-3",
+		NewText: "lr = 3e-4",
+	})
+	if err != nil {
+		t.Fatalf("centralized backup edit failed: %v", err)
+	}
+	if res.BackupPath == "" || !strings.HasPrefix(strings.ToLower(res.BackupPath), strings.ToLower(backupRoot)) {
+		t.Fatalf("expected backup stored under centralized BackupRoot %q, got %q", backupRoot, res.BackupPath)
+	}
+	if _, err := os.Stat(filepath.Join(repoDir, backupDirName)); !os.IsNotExist(err) {
+		t.Fatalf("expected ZERO .riglink_bak directory inside user repo %q, got stat err=%v", repoDir, err)
+	}
+	if raw, err := os.ReadFile(res.BackupPath); err != nil || string(raw) != "lr = 1e-3\n" {
+		t.Fatalf("centralized backup content mismatch: raw=%q err=%v", string(raw), err)
+	}
+}

@@ -145,6 +145,9 @@ func LocalHostEndpoints(port int) []string {
 	var globalV6 []string
 	var lanV4 []string
 	seen := make(map[string]bool)
+	v6PrefixCount := make(map[string]int)
+	const maxV6PerPrefix = 3
+	const maxTotalV6 = 6
 
 	ifaces, err := net.Interfaces()
 	if err == nil {
@@ -178,10 +181,31 @@ func LocalHostEndpoints(port int) []string {
 					continue
 				}
 				// Global unicast IPv6 (e.g. 2001:.../240x:..., excluding private ULA fc00::/7).
+				// Cap per /64 prefix so Windows SLAAC privacy address rotation does not
+				// bloat candidate lists with dozens of stale temporary addresses.
 				if ip.IsGlobalUnicast() && !ip.IsPrivate() {
+					if len(globalV6) >= maxTotalV6 {
+						continue
+					}
+					ip16 := ip.To16()
+					prefixKey := ""
+					if len(ip16) == 16 {
+						prefixKey = fmt.Sprintf("%x:%x:%x:%x",
+							uint16(ip16[0])<<8|uint16(ip16[1]),
+							uint16(ip16[2])<<8|uint16(ip16[3]),
+							uint16(ip16[4])<<8|uint16(ip16[5]),
+							uint16(ip16[6])<<8|uint16(ip16[7]),
+						)
+					}
+					if prefixKey != "" && v6PrefixCount[prefixKey] >= maxV6PerPrefix {
+						continue
+					}
 					ep := net.JoinHostPort(ip.String(), portStr)
 					if !seen[ep] {
 						seen[ep] = true
+						if prefixKey != "" {
+							v6PrefixCount[prefixKey]++
+						}
 						globalV6 = append(globalV6, ep)
 					}
 				}

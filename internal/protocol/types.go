@@ -29,6 +29,7 @@ type PingResponse struct {
 	OK          bool      `json:"ok"`
 	DeviceID    string    `json:"device_id"`
 	HostName    string    `json:"host_name"`
+	Version     string    `json:"version,omitempty"`
 	Time        time.Time `json:"time"`
 	AccessMode  string    `json:"access_mode"`
 	AuthChecked bool      `json:"auth_checked"`
@@ -82,6 +83,7 @@ type ToolEnv struct {
 type HostInfoResponse struct {
 	DeviceID         string     `json:"device_id"`
 	HostName         string     `json:"host_name"`
+	Version          string     `json:"version,omitempty"`
 	OS               string     `json:"os"`
 	Arch             string     `json:"arch"`
 	NumCPU           int        `json:"num_cpu"`

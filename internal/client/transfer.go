@@ -36,12 +36,13 @@ type TransferProgressFunc func(bytesDone, bytesTotal int64, currentFile string)
 
 // TransferOptions configures conflict strategy, resumable task tracking, and callbacks.
 type TransferOptions struct {
-	Conflict        string // overwrite | skip | rename
-	TaskID          string // stable task ID enabling offset resume across pause/resume
-	CompletedFiles  map[string]bool
-	OnFileCompleted func(key string)
-	OnPartFile      func(localPartPath string)
-	OnProgress      TransferProgressFunc
+	Conflict         string // overwrite | skip | rename
+	TaskID           string // stable task ID enabling offset resume across pause/resume
+	CompletedFiles   map[string]bool
+	OnFileCompleted  func(key string)
+	OnPartFile       func(localPartPath string)
+	OnRemotePartFile func(remotePath, uploadID string)
+	OnProgress       TransferProgressFunc
 }
 
 // FSTransfer implements the unified fs_transfer MCP tool (upload / download)
@@ -319,6 +320,41 @@ func (c *Client) probeRemoteUploadOffset(ctx context.Context, remoteFile, upload
 	return out, out.Resumable, nil
 }
 
+// AbortRemoteUpload requests the remote host to delete an incomplete
+// .riglink-up-<uploadID>.part file after a user cancels a resumable upload.
+func (c *Client) AbortRemoteUpload(ctx context.Context, remoteFile, uploadID string) error {
+	remoteFile = strings.TrimSpace(remoteFile)
+	uploadID = strings.TrimSpace(uploadID)
+	if remoteFile == "" || uploadID == "" {
+		return nil
+	}
+	hc, err := c.streamHTTPClient(ctx)
+	if err != nil {
+		return err
+	}
+	vals := url.Values{}
+	vals.Set("path", remoteFile)
+	vals.Set("upload_id", uploadID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, "https://riglink.peer/api/v1/fs/upload?"+vals.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.peer.Token)
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
+	if resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotFound {
+		return nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("abort remote upload (%d)", resp.StatusCode)
+	}
+	return nil
+}
+
 func (c *Client) uploadSingleFileResumable(
 	ctx context.Context,
 	localFile string,
@@ -337,6 +373,9 @@ func (c *Client) uploadSingleFileResumable(
 					onDelta(size)
 				}
 				return "", true, nil
+			}
+			if opts.OnRemotePartFile != nil {
+				opts.OnRemotePartFile(remoteFile, uploadID)
 			}
 			return c.uploadFileInChunks(ctx, localFile, remoteFile, size, uploadID, probe.Offset, opts.Conflict, onDelta)
 		}

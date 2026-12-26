@@ -174,7 +174,7 @@ docker run -d --name riglink-coord --restart unless-stopped \
 
 ```powershell
 # 一键静态检查、全量测试、打包便携版 + 安装版 + Coord 并生成 SHA256SUMS.txt 与 release-manifest.json
-.\scripts\build.ps1 -Version v0.3.2
+.\scripts\build.ps1 -Version v0.3.3
 
 # 或直接运行测试与编译 riglink.exe
 go test -count=1 ./...

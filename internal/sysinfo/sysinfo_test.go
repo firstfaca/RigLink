@@ -94,6 +94,9 @@ func TestDetectCondaPythonVersionAndHostPaths(t *testing.T) {
 	if info.UserHome == "" {
 		t.Fatal("expected user_home populated in host_info")
 	}
+	if info.Version == "" {
+		t.Fatal("expected host_info version to be populated")
+	}
 }
 
 type stubGPUProber struct{}
@@ -109,7 +112,9 @@ func TestMultiGPUUUIDProcessMappingAndCPUPercent(t *testing.T) {
 			"1, GPU-bbbb-1111, NVIDIA GeForce RTX 3090, 9600, 14976, 24576, 72\n"
 		appsCSV := "GPU-aaaa-0000, 1001, C:\\Python\\python.exe, 2400\n" +
 			"GPU-aaaa-0000, 1002, C:\\Windows\\dwm.exe, 0\n" +
-			"GPU-bbbb-1111, 2001, C:\\miniconda3\\python.exe, 9200\n"
+			"GPU-aaaa-0000, 1003, [Insufficient Permissions], [N/A]\n" +
+			"GPU-bbbb-1111, 2001, C:\\miniconda3\\python.exe, [N/A]\n" +
+			"GPU-bbbb-1111, 2002, C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\msedgewebview2.exe, [N/A]\n"
 		return gpuCSV, appsCSV, nil
 	}
 
@@ -118,11 +123,13 @@ func TestMultiGPUUUIDProcessMappingAndCPUPercent(t *testing.T) {
 		t.Fatalf("expected 2 GPUs, got %+v", st)
 	}
 	g0, g1 := st.GPUs[0], st.GPUs[1]
-	if g0.Index != 0 || g0.UUID != "GPU-aaaa-0000" || len(g0.Processes) != 1 || g0.Processes[0].PID != 1001 || g0.DesktopProcessCount != 1 {
+	if g0.Index != 0 || g0.UUID != "GPU-aaaa-0000" || len(g0.Processes) != 1 || g0.Processes[0].PID != 1001 || g0.DesktopProcessCount != 2 {
 		t.Fatalf("unexpected GPU 0 attribution: %+v", g0)
 	}
-	if g1.Index != 1 || g1.UUID != "GPU-bbbb-1111" || len(g1.Processes) != 1 || g1.Processes[0].PID != 2001 || g1.DesktopProcessCount != 0 {
-		t.Fatalf("unexpected GPU 1 attribution: %+v", g1)
+	// Under Windows WDDM, python.exe with [N/A] VRAM must remain visible in Processes
+	// while browser/desktop noise (msedgewebview2.exe) folds into DesktopProcessCount.
+	if g1.Index != 1 || g1.UUID != "GPU-bbbb-1111" || len(g1.Processes) != 1 || g1.Processes[0].PID != 2001 || g1.Processes[0].ProcessName != "python.exe" || g1.DesktopProcessCount != 1 {
+		t.Fatalf("unexpected GPU 1 WDDM attribution: %+v", g1)
 	}
 
 	pct := readCPUPercent()

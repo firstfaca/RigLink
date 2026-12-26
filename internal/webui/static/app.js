@@ -1157,7 +1157,7 @@ function renderWorkstationDynamic(data) {
   const info = data.host_info;
   if (!info) return;
   document.getElementById("ws-title").textContent = info.host_name;
-  document.getElementById("ws-subtitle").textContent = `${data.route?.path_type || "-"} · ${data.route?.endpoint || "-"} · ${info.os}/${info.arch}`;
+  document.getElementById("ws-subtitle").textContent = `${data.route?.path_type || "-"} · ${data.route?.endpoint || "-"} · ${info.os}/${info.arch}${info.version ? " · " + info.version : ""}`;
   document.getElementById("ws-mode-tag").textContent = info.access_mode;
 
   // 1. CPU Utilization
@@ -1229,10 +1229,9 @@ function renderWorkstationDynamic(data) {
       const barCls = pct > 85 ? "rose" : pct > 65 ? "amber" : "";
       const utilCls = (g.util_percent || 0) >= 85 ? "tag-amber" : "tag-green";
       const procs = g.processes || [];
-      const activeProcs = procs.filter((p) => p.used_mb > 0);
-      const desktopCount = g.desktop_process_count || procs.filter((p) => p.used_mb <= 0).length;
-      let procHTML = activeProcs.length
-        ? `<div class="chip-wrap">` + activeProcs.map((p) => `<span class="chip"><b>${esc(p.process_name)}</b><span>${p.used_mb} MB</span></span>`).join("") + `</div>`
+      const desktopCount = g.desktop_process_count || 0;
+      let procHTML = procs.length
+        ? `<div class="chip-wrap">` + procs.map((p) => `<span class="chip" title="PID ${esc(p.pid || 0)}"><b>${esc(p.process_name)}</b><span>${p.used_mb > 0 ? `${p.used_mb} MB` : `PID ${esc(p.pid || 0)} · WDDM`}</span></span>`).join("") + `</div>`
         : `<div class="muted-inline">${esc(t("ws_gpu_no_cuda"))}</div>`;
       if (desktopCount > 0) {
         procHTML += `<div class="muted-inline mt-6">${esc(t("ws_gpu_folded", { n: desktopCount }))}</div>`;

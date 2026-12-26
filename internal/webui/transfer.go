@@ -37,7 +37,13 @@ type RootPreset struct {
 	Path  string `json:"path"`
 }
 
-// TransferTask tracks one user-initiated upload or download with pause/resume
+type remoteUploadPart struct {
+	targetID   string
+	remotePath string
+	uploadID   string
+}
+
+	// TransferTask tracks one user-initiated upload or download with pause/resume
 // and per-workstation parallel execution support.
 type TransferTask struct {
 	ID               string     `json:"id"`
@@ -63,6 +69,7 @@ type TransferTask struct {
 
 	completedFiles map[string]bool
 	partFiles      map[string]bool
+	remoteParts    map[string]remoteUploadPart
 	pauseRequested bool
 }
 
@@ -151,6 +158,7 @@ func (tm *transferManager) EnqueueForTarget(targetID, targetName, direction, nam
 		CreatedAt:      time.Now().UTC(),
 		completedFiles: make(map[string]bool),
 		partFiles:      make(map[string]bool),
+		remoteParts:    make(map[string]remoteUploadPart),
 	}
 
 	tm.mu.Lock()
@@ -171,6 +179,7 @@ func snapshotTask(t *TransferTask) TransferTask {
 	cp := *t
 	cp.completedFiles = nil
 	cp.partFiles = nil
+	cp.remoteParts = nil
 	cp.pauseRequested = false
 	return cp
 }
@@ -267,6 +276,7 @@ func (tm *transferManager) Resume(id string) {
 
 func (tm *transferManager) Cancel(id string) {
 	var partsToRemove []string
+	var remotePartsToAbort []remoteUploadPart
 	tm.mu.Lock()
 	cancelOne := func(tid string, t *TransferTask) {
 		if t.State == "queued" || t.State == "running" || t.State == "paused" {
@@ -283,6 +293,10 @@ func (tm *transferManager) Cancel(id string) {
 				partsToRemove = append(partsToRemove, p)
 			}
 			t.partFiles = make(map[string]bool)
+			for _, rp := range t.remoteParts {
+				remotePartsToAbort = append(remotePartsToAbort, rp)
+			}
+			t.remoteParts = make(map[string]remoteUploadPart)
 		}
 	}
 	if id == "" || id == "all" {
@@ -294,8 +308,33 @@ func (tm *transferManager) Cancel(id string) {
 	}
 	tm.mu.Unlock()
 
-	for _, p := range partsToRemove {
-		_ = os.Remove(p)
+	if len(partsToRemove) > 0 {
+		go func(paths []string) {
+			for _, p := range paths {
+				for attempt := 0; attempt < 6; attempt++ {
+					if err := os.Remove(p); err == nil || os.IsNotExist(err) {
+						break
+					}
+					time.Sleep(80 * time.Millisecond)
+				}
+			}
+		}(partsToRemove)
+	}
+	if len(remotePartsToAbort) > 0 && tm.srv != nil {
+		go func(items []remoteUploadPart) {
+			// Give any in-flight cancelled upload stream a brief moment to close its
+			// Windows file handle before requesting remote .part deletion.
+			time.Sleep(150 * time.Millisecond)
+			abortCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			for _, it := range items {
+				cli, _, err := tm.srv.getRemoteClientFor(it.targetID)
+				if err != nil || cli == nil {
+					continue
+				}
+				_ = cli.AbortRemoteUpload(abortCtx, it.remotePath, it.uploadID)
+			}
+		}(remotePartsToAbort)
 	}
 }
 
@@ -461,6 +500,20 @@ func (tm *transferManager) runOne(id string) {
 			}
 			tm.mu.Unlock()
 		},
+		OnRemotePartFile: func(remoteFile, uploadID string) {
+			tm.mu.Lock()
+			if t, ok := tm.tasks[id]; ok {
+				if t.remoteParts == nil {
+					t.remoteParts = make(map[string]remoteUploadPart)
+				}
+				t.remoteParts[uploadID] = remoteUploadPart{
+					targetID:   targetID,
+					remotePath: remoteFile,
+					uploadID:   uploadID,
+				}
+			}
+			tm.mu.Unlock()
+		},
 		OnProgress: onProgress,
 	}
 
@@ -499,6 +552,7 @@ func (tm *transferManager) runOne(id string) {
 	tm.mu.Lock()
 	if t, ok := tm.tasks[id]; ok {
 		t.partFiles = make(map[string]bool)
+		t.remoteParts = make(map[string]remoteUploadPart)
 	}
 	tm.mu.Unlock()
 	tm.finishTask(id, "done", res.BytesTransferred, res.BytesTransferred, res.FilesTransferred, res.FilesSkipped, res.SpeedBytesPerSec, "")

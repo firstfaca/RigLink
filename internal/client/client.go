@@ -531,23 +531,14 @@ func (r *timedPatternReader) Read(p []byte) (int, error) {
 }
 
 func promoteEndpoint(winner string, groups ...[]string) []string {
-	seen := map[string]bool{}
-	var out []string
-	add := func(ep string) {
-		ep = strings.TrimSpace(ep)
-		if ep == "" || seen[ep] {
-			return
-		}
-		seen[ep] = true
-		out = append(out, ep)
+	merged := make([]string, 0, 16)
+	if w := strings.TrimSpace(winner); w != "" {
+		merged = append(merged, w)
 	}
-	add(winner)
 	for _, g := range groups {
-		for _, ep := range g {
-			add(ep)
-		}
+		merged = append(merged, g...)
 	}
-	return out
+	return config.NormalizeEndpoints(merged)
 }
 
 func stringSlicesEqual(a, b []string) bool {

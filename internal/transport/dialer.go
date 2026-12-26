@@ -132,6 +132,17 @@ func (c *Connector) Resolve(ctx context.Context, probeRounds int) (RouteResult, 
 
 	if bestIdx >= 0 {
 		best := probes[bestIdx]
+		// Promote all currently reachable endpoints ahead of stale addresses so
+		// Client.Connect naturally retires expired SLAAC IPv6 addresses.
+		reachable := make([]string, 0, len(probes))
+		for _, p := range probes {
+			if p.Reachable {
+				reachable = append(reachable, p.Address)
+			}
+		}
+		if len(reachable) > 0 {
+			result.FreshEndpoints = dedupeStrings(append(reachable, result.FreshEndpoints...))
+		}
 		result.PathType = PathLANDirect
 		result.Endpoint = best.Address
 		result.MinRTTMS = best.MinRTTMS

@@ -2,6 +2,22 @@
 
 All notable changes to RigLink will be documented in this file.
 
+## [v0.3.3] - 2026-12-26
+
+### Fixed & Improved
+- **Windows WDDM GPU Compute Process Visibility**:
+  - Under Windows 11 WDDM drivers where `nvidia-smi --query-compute-apps` reports `[N/A]` VRAM for active CUDA workloads, RigLink ([sysinfo.go](internal/sysinfo/sysinfo.go), [scheduler.go](internal/scheduler/scheduler.go), [app.js](internal/webui/static/app.js)) now filters only known Windows desktop/GUI/browser/overlay processes into `desktop_process_count`, keeping real training/inference processes (such as `python.exe`) visible in `host_info`, scheduler wait reasons, and Workstation GPU cards (`PID <n> · WDDM`).
+- **Clean Resumable Upload `.part` Lifecycle**:
+  - In-flight resumable `.riglink-up-*.part` files on Windows are marked hidden while transferring and restored to normal visibility before atomic rename commit ([hidden_windows.go](internal/server/hidden_windows.go), [server.go](internal/server/server.go)).
+  - Cancelling an upload now immediately calls `DELETE /api/v1/fs/upload` ([transfer.go](internal/client/transfer.go), [webui/transfer.go](internal/webui/transfer.go)) to remove the remote `.part` file instead of leaving orphaned partial files on the remote Desktop, backed by automatic 24-hour stale `.part` cleanup on the host.
+- **Zero-Pollution Centralized Edit/Write Backups**:
+  - Host runtime now stores `fs_write` / `fs_edit` single-step rollback backups centrally under `<RigLink BaseDir>/backups/` ([paths.go](internal/paths/paths.go), [fsops.go](internal/fsops/fsops.go), [runtime.go](internal/server/runtime.go)) with a 50 MB total cap instead of dropping `.riglink_bak/` folders inside user Git repositories or Desktop directories.
+- **Exact PowerShell Exit Codes & Safer Default `cwd`**:
+  - PowerShell `exec_cmd` / `job_start` invocations ([engine.go](internal/execengine/engine.go)) now propagate exact native process exit codes (`$LASTEXITCODE`) while preserving cmdlet failure semantics and trailing comments, and default to `user_home` (instead of RigLink's install directory) when `cwd` is omitted in `full_host` mode.
+- **Endpoint Bloat & Loopback Pruning + Host Version Telemetry**:
+  - Capped per-prefix IPv6 SLAAC candidates ([lan.go](internal/discovery/lan.go)), prioritized live reachable endpoints ([dialer.go](internal/transport/dialer.go)), and normalized saved `peers.json` endpoints to at most 8 diverse entries while stripping extraneous `127.0.0.1` entries from remote peers ([peers.go](internal/config/peers.go), [client.go](internal/client/client.go)).
+  - Added host `version` to `host_info` and `/api/v1/ping` (and Workstation UI subtitle) to make controller/host version checks immediate.
+
 ## [v0.3.2] - 2026-12-26
 
 ### Added

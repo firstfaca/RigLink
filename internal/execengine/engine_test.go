@@ -3,6 +3,8 @@ package execengine
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -119,5 +121,53 @@ func TestBlockedCommandsUTF8AndZeroRaceJobObjectCleanup(t *testing.T) {
 	})
 	if err != nil || resConda.ExitCode != 0 || !strings.Contains(resConda.Output, "PREFIX="+fakeEnvDir) || !strings.Contains(resConda.Output, "PATH0="+fakeEnvDir) {
 		t.Fatalf("conda_env activation mismatch: resp=%+v err=%v", resConda, err)
+	}
+
+	// 5. PowerShell preserves exact native exit codes, stderr+exit0, trailing comments, and cmdlet failures.
+	resPSExit5, err := eng.ExecSync(context.Background(), protocol.ExecCmdRequest{
+		Command:  `cmd.exe /c exit 5`,
+		Cwd:      dir,
+		Shell:    "powershell",
+		TimeoutS: 15,
+	})
+	if err != nil || resPSExit5.ExitCode != 5 {
+		t.Fatalf("expected PowerShell exact native exit_code=5, got resp=%+v err=%v", resPSExit5, err)
+	}
+
+	resPSSterrOK, err := eng.ExecSync(context.Background(), protocol.ExecCmdRequest{
+		Command:  `cmd.exe /c "echo warn 1>&2 & exit 0" # trailing comment`,
+		Cwd:      dir,
+		Shell:    "powershell",
+		TimeoutS: 15,
+	})
+	if err != nil || resPSSterrOK.ExitCode != 0 || !strings.Contains(resPSSterrOK.Output, "warn") {
+		t.Fatalf("expected PowerShell stderr+exit0+comment to exit 0, got resp=%+v err=%v", resPSSterrOK, err)
+	}
+
+	resPSCmdletFail, err := eng.ExecSync(context.Background(), protocol.ExecCmdRequest{
+		Command:  `Get-Item C:\riglink_definitely_nonexistent_98765 -ErrorAction SilentlyContinue`,
+		Cwd:      dir,
+		Shell:    "powershell",
+		TimeoutS: 15,
+	})
+	if err != nil || resPSCmdletFail.ExitCode != 1 {
+		t.Fatalf("expected failed PowerShell cmdlet to exit 1, got resp=%+v err=%v", resPSCmdletFail, err)
+	}
+
+	// 6. full_host mode defaults cwd to user_home instead of RigLink's install baseDir.
+	fullCfg := config.DefaultServerConfig()
+	fullCfg.AccessMode = config.AccessModeFullHost
+	fullEng, err := NewEngine(fullCfg, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	specFull, err := fullEng.BuildSpec(`Write-Output ok`, "", "powershell", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if home, hErr := os.UserHomeDir(); hErr == nil && home != "" {
+		if !strings.EqualFold(filepath.Clean(specFull.Dir), filepath.Clean(home)) {
+			t.Fatalf("expected full_host default cwd=%q, got %q", home, specFull.Dir)
+		}
 	}
 }

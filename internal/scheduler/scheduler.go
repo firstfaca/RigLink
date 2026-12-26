@@ -990,7 +990,11 @@ func formatGPUWaitReason(gpu protocol.GPUInfo, requiredMB int, mode string) stri
 	limit := minInt(len(procs), 3)
 	parts := make([]string, 0, limit)
 	for i := 0; i < limit; i++ {
-		parts = append(parts, fmt.Sprintf("%s(pid=%d, %d MB)", procs[i].ProcessName, procs[i].PID, procs[i].UsedMB))
+		if procs[i].UsedMB > 0 {
+			parts = append(parts, fmt.Sprintf("%s(pid=%d, %d MB)", procs[i].ProcessName, procs[i].PID, procs[i].UsedMB))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s(pid=%d, WDDM)", procs[i].ProcessName, procs[i].PID))
+		}
 	}
 	return base + "; occupied by: " + strings.Join(parts, ", ")
 }

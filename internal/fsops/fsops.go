@@ -3,6 +3,8 @@ package fsops
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -22,13 +24,14 @@ import (
 )
 
 const (
-	maxListEntries    = 2000
-	maxSearchFileSize = 2 * 1024 * 1024  // 2 MB search guard
-	maxWriteFileBytes = 8 * 1024 * 1024  // 8 MB single text write/edit guard
-	maxBackupFileSize = 4 * 1024 * 1024  // skip backup for files > 4 MB
-	maxBackupDirBytes = 20 * 1024 * 1024 // 20 MB cap per .riglink_bak directory
-	maxBackupsPerFile = 3                // keep at most 3 recent copies per file
-	backupDirName     = ".riglink_bak"
+	maxListEntries     = 2000
+	maxSearchFileSize  = 2 * 1024 * 1024  // 2 MB search guard
+	maxWriteFileBytes  = 8 * 1024 * 1024  // 8 MB single text write/edit guard
+	maxBackupFileSize  = 4 * 1024 * 1024  // skip backup for files > 4 MB
+	maxBackupDirBytes  = 20 * 1024 * 1024 // 20 MB cap per local .riglink_bak directory
+	maxBackupRootBytes = 50 * 1024 * 1024 // 50 MB total cap for centralized RigLink backups/
+	maxBackupsPerFile  = 3                // keep at most 3 recent copies per file
+	backupDirName      = ".riglink_bak"
 )
 
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
@@ -81,12 +84,21 @@ var searchSkippedExts = map[string]bool{
 }
 
 // Service provides safe remote filesystem operations governed by Policy.
+// When BackupRoot is configured (e.g. <RigLink BaseDir>/backups), single-step
+// edit/write backups are stored centrally so user Git repositories and Desktop
+// folders are never polluted with .riglink_bak directories.
 type Service struct {
-	Policy *Policy
+	Policy     *Policy
+	BackupRoot string
 }
 
 func NewService(policy *Policy) *Service {
 	return &Service{Policy: policy}
+}
+
+// SetBackupRoot configures a centralized directory for fs_write/fs_edit backups.
+func (s *Service) SetBackupRoot(dir string) {
+	s.BackupRoot = strings.TrimSpace(dir)
 }
 
 // List implements fs_list.
@@ -414,7 +426,7 @@ func (s *Service) Write(req protocol.FSWriteRequest) (protocol.FSWriteResponse, 
 				content = norm
 			}
 		}
-		backupPath = createLightweightBackup(resolved, existingRaw)
+		backupPath = s.createLightweightBackup(resolved, existingRaw)
 	}
 
 	data := []byte(content)
@@ -589,7 +601,7 @@ func (s *Service) Edit(req protocol.FSEditRequest) (protocol.FSEditResponse, err
 		return protocol.FSEditResponse{}, fmt.Errorf("edited file size %d exceeds limit (%d bytes)", len(outBytes), maxWriteFileBytes)
 	}
 
-	backupPath := createLightweightBackup(resolved, raw)
+	backupPath := s.createLightweightBackup(resolved, raw)
 
 	if err := config.WriteFileAtomic(resolved, outBytes, info.Mode().Perm()); err != nil {
 		return protocol.FSEditResponse{}, err
@@ -820,20 +832,34 @@ func (s *Service) Manage(req protocol.FSManageRequest) (protocol.FSManageRespons
 	}
 }
 
-// createLightweightBackup writes a single-step backup copy into <dir>/.riglink_bak/
-// before overwriting an existing file, keeping at most maxBackupsPerFile copies per
-// filename and enforcing a maxBackupDirBytes total directory cap.
-func createLightweightBackup(targetPath string, oldData []byte) string {
+// createLightweightBackup writes a single-step backup copy before overwriting
+// an existing file. When s.BackupRoot is set, backups are stored centrally
+// under <BackupRoot>/<dir-hash>/ so user Git repos and Desktop directories are
+// never polluted with .riglink_bak folders.
+func (s *Service) createLightweightBackup(targetPath string, oldData []byte) string {
 	if len(oldData) == 0 || len(oldData) > maxBackupFileSize {
 		return ""
 	}
 	dir := filepath.Dir(targetPath)
 	base := filepath.Base(targetPath)
-	// Avoid recursive backups inside .riglink_bak itself.
+	// Avoid recursive backups inside backup folders themselves.
 	if strings.EqualFold(filepath.Base(dir), backupDirName) {
 		return ""
 	}
-	bakDir := filepath.Join(dir, backupDirName)
+
+	var bakDir string
+	centralized := false
+	if root := strings.TrimSpace(s.BackupRoot); root != "" {
+		cleanRoot := filepath.Clean(root)
+		if isSubPath(cleanRoot, targetPath) {
+			return ""
+		}
+		sum := sha256.Sum256([]byte(strings.ToLower(filepath.Clean(dir))))
+		bakDir = filepath.Join(cleanRoot, hex.EncodeToString(sum[:6]))
+		centralized = true
+	} else {
+		bakDir = filepath.Join(dir, backupDirName)
+	}
 	if err := os.MkdirAll(bakDir, 0o755); err != nil {
 		return ""
 	}
@@ -845,7 +871,46 @@ func createLightweightBackup(targetPath string, oldData []byte) string {
 	}
 
 	pruneBackupDir(bakDir, base)
+	if centralized {
+		pruneBackupRoot(filepath.Clean(s.BackupRoot), maxBackupRootBytes)
+	}
 	return bakPath
+}
+
+func pruneBackupRoot(rootDir string, maxBytes int64) {
+	type bakFile struct {
+		path    string
+		size    int64
+		modTime time.Time
+	}
+	var all []bakFile
+	var total int64
+	_ = filepath.WalkDir(rootDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		fi, infoErr := d.Info()
+		if infoErr != nil {
+			return nil
+		}
+		all = append(all, bakFile{path: p, size: fi.Size(), modTime: fi.ModTime()})
+		total += fi.Size()
+		return nil
+	})
+	if total <= maxBytes {
+		return
+	}
+	sort.Slice(all, func(i, j int) bool {
+		return all[i].modTime.Before(all[j].modTime)
+	})
+	for _, old := range all {
+		if total <= maxBytes {
+			break
+		}
+		if os.Remove(old.path) == nil {
+			total -= old.size
+		}
+	}
 }
 
 func pruneBackupDir(bakDir, targetBase string) {

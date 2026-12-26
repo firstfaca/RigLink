@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"riglink/internal/audit"
@@ -25,6 +26,7 @@ import (
 	"riglink/internal/scheduler"
 	"riglink/internal/security"
 	"riglink/internal/sysinfo"
+	"riglink/internal/version"
 )
 
 // HostServer exposes the authenticated RigLink REST API over pinned-identity HTTPS.
@@ -40,6 +42,80 @@ type HostServer struct {
 	SysInfo    *sysinfo.Collector
 	Audit      *audit.Logger
 	ListenPort int
+
+	partMu       sync.Mutex
+	trackedParts map[string]time.Time
+}
+
+func (s *HostServer) trackUploadPart(partPath string) {
+	if partPath == "" {
+		return
+	}
+	s.partMu.Lock()
+	if s.trackedParts == nil {
+		s.trackedParts = make(map[string]time.Time)
+	}
+	s.trackedParts[partPath] = time.Now().UTC()
+	s.partMu.Unlock()
+}
+
+func (s *HostServer) untrackUploadPart(partPath string) {
+	if partPath == "" {
+		return
+	}
+	s.partMu.Lock()
+	delete(s.trackedParts, partPath)
+	s.partMu.Unlock()
+}
+
+// CleanupStaleUploadParts removes abandoned .riglink-up-*.part files tracked by
+// this host whose last modification time exceeds maxAge.
+func (s *HostServer) CleanupStaleUploadParts(maxAge time.Duration) int {
+	if maxAge <= 0 {
+		maxAge = 24 * time.Hour
+	}
+	cutoff := time.Now().Add(-maxAge)
+
+	s.partMu.Lock()
+	snapshot := make([]string, 0, len(s.trackedParts))
+	for p := range s.trackedParts {
+		snapshot = append(snapshot, p)
+	}
+	s.partMu.Unlock()
+
+	removed := 0
+	for _, p := range snapshot {
+		fi, err := os.Stat(p)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				s.untrackUploadPart(p)
+			}
+			continue
+		}
+		if fi.ModTime().Before(cutoff) {
+			if os.Remove(p) == nil {
+				s.untrackUploadPart(p)
+				removed++
+			}
+		}
+	}
+	return removed
+}
+
+func removeFileWithRetry(path string) (bool, error) {
+	var lastErr error
+	for i := 0; i < 8; i++ {
+		err := os.Remove(path)
+		if err == nil {
+			return true, nil
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		lastErr = err
+		time.Sleep(80 * time.Millisecond)
+	}
+	return false, lastErr
 }
 
 type authClientCtxKey struct{}
@@ -215,6 +291,7 @@ func (s *HostServer) handlePing(w http.ResponseWriter, r *http.Request) {
 		OK:          true,
 		DeviceID:    s.Cfg.DeviceID,
 		HostName:    s.Cfg.HostName,
+		Version:     version.Version,
 		Time:        time.Now().UTC(),
 		AccessMode:  s.Cfg.AccessMode,
 		AuthChecked: true,
@@ -344,8 +421,34 @@ func (s *HostServer) handleFSUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// DELETE aborts an interrupted/cancelled resumable upload and removes its .part file.
+	if r.Method == http.MethodDelete {
+		if uploadID == "" {
+			writeErr(w, http.StatusBadRequest, "upload_id is required", "bad_request")
+			return
+		}
+		resolved, err := s.FS.Policy.ResolvePath(rawPath, false)
+		if err != nil {
+			writeResultOrErr(w, nil, err)
+			return
+		}
+		partPath := filepath.Join(filepath.Dir(resolved), ".riglink-up-"+uploadID+".part")
+		deleted, rmErr := removeFileWithRetry(partPath)
+		if rmErr != nil {
+			writeErr(w, http.StatusInternalServerError, "remove upload part file: "+rmErr.Error(), "internal_error")
+			return
+		}
+		s.untrackUploadPart(partPath)
+		s.recordAudit(r, "fs_upload_abort", resolved, true, fmt.Sprintf("deleted=%v", deleted))
+		writeJSON(w, http.StatusOK, map[string]any{
+			"deleted": deleted,
+			"path":    resolved,
+		})
+		return
+	}
+
 	if r.Method != http.MethodPost && r.Method != http.MethodPut {
-		writeErr(w, http.StatusMethodNotAllowed, "GET, POST or PUT required", "method_not_allowed")
+		writeErr(w, http.StatusMethodNotAllowed, "GET, POST, PUT or DELETE required", "method_not_allowed")
 		return
 	}
 	// Extend deadlines for large streaming file transfers (e.g. multi-GB datasets/weights).
@@ -434,6 +537,7 @@ func (s *HostServer) handleFSUpload(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusInternalServerError, "create upload part file: "+err.Error(), "internal_error")
 				return
 			}
+			setFileHidden(tmpPath, true)
 		} else {
 			fi, statErr := os.Stat(tmpPath)
 			if statErr != nil || fi.IsDir() {
@@ -458,7 +562,9 @@ func (s *HostServer) handleFSUpload(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		// Keep .part on interruption so resumable uploads can continue.
+		s.trackUploadPart(tmpPath)
+		// Keep .part on interruption so resumable uploads can continue; cancelled
+		// transfers explicitly call DELETE /api/v1/fs/upload to remove it.
 		cleanup = false
 	} else {
 		tmp, err = os.CreateTemp(parentDir, ".riglink-upload-*")
@@ -467,6 +573,7 @@ func (s *HostServer) handleFSUpload(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		tmpPath = tmp.Name()
+		setFileHidden(tmpPath, true)
 		cleanup = true
 	}
 	defer func() {
@@ -517,15 +624,19 @@ func (s *HostServer) handleFSUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	if wantSHA := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Expected-SHA256"))); wantSHA != "" && wantSHA != gotSHA {
 		_ = os.Remove(tmpPath)
+		s.untrackUploadPart(tmpPath)
 		writeErr(w, http.StatusBadRequest, fmt.Sprintf("sha256 mismatch: got %s, expected %s", gotSHA, wantSHA), "checksum_mismatch")
 		return
 	}
 
+	// Restore normal visibility before atomic rename so the final file is never hidden.
+	setFileHidden(tmpPath, false)
 	if err := os.Rename(tmpPath, resolved); err != nil {
 		writeErr(w, http.StatusInternalServerError, "commit uploaded file: "+err.Error(), "internal_error")
 		return
 	}
 	cleanup = false
+	s.untrackUploadPart(tmpPath)
 
 	s.recordAudit(r, "fs_upload", resolved, true, fmt.Sprintf("%d bytes", totalSize))
 	writeJSON(w, http.StatusOK, map[string]any{

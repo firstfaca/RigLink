@@ -195,6 +195,45 @@ func TestPeersBookResolveTargetSafety(t *testing.T) {
 	}
 }
 
+func TestNormalizeEndpointsCapsSLAACAndDropsLoopback(t *testing.T) {
+	bloated := []string{
+		"[2001:da8:8000:6085::1]:8787",
+		"[2001:da8:8000:6085::2]:8787",
+		"[2001:da8:8000:6085::3]:8787",
+		"[2001:da8:8000:6085::4]:8787",
+		"[2001:da8:8000:6085::5]:8787",
+		"[2001:da8:8000:6085::6]:8787",
+		"[2001:da8:8000:6085::7]:8787",
+		"[2001:da8:8000:6085::8]:8787",
+		"[2001:da8:8000:6085::9]:8787",
+		"192.168.22.161:8787",
+		"127.0.0.1:8787",
+		"[::1]:8787",
+	}
+	norm := NormalizeEndpoints(bloated)
+	if len(norm) != maxSavedEndpoints {
+		t.Fatalf("expected %d normalized endpoints, got %d: %v", maxSavedEndpoints, len(norm), norm)
+	}
+	hasV4 := false
+	for _, ep := range norm {
+		if ep == "127.0.0.1:8787" || ep == "[::1]:8787" {
+			t.Fatalf("expected loopback stripped when primary endpoint is remote, got %v", norm)
+		}
+		if ep == "192.168.22.161:8787" {
+			hasV4 = true
+		}
+	}
+	if !hasV4 {
+		t.Fatalf("expected LAN IPv4 preserved inside capped list, got %v", norm)
+	}
+
+	// Single-PC loopback pairing (loopback primary) MUST keep 127.0.0.1 intact.
+	lb := NormalizeEndpoints([]string{"127.0.0.1:54321", "192.168.1.5:54321"})
+	if len(lb) != 2 || lb[0] != "127.0.0.1:54321" {
+		t.Fatalf("expected loopback primary preserved, got %v", lb)
+	}
+}
+
 func containsAll(s string, subs ...string) bool {
 	for _, sub := range subs {
 		if !containsFold(s, sub) {
