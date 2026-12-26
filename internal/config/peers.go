@@ -23,9 +23,13 @@ type PeerEntry struct {
 	AllowPublicRelay bool      `json:"allow_public_relay"`
 	CertSHA256       string    `json:"cert_sha256"`
 	Token            string    `json:"token"`
+	Disabled         bool      `json:"disabled,omitempty"`
 	PairedAt         time.Time `json:"paired_at"`
 	LastSeenAt       time.Time `json:"last_seen_at,omitempty"`
 }
+
+// IsEnabled reports whether this saved workstation is currently enabled for UI and MCP access.
+func (e PeerEntry) IsEnabled() bool { return !e.Disabled }
 
 // ToPeerConfig converts a PeerEntry to the legacy single-peer format used by MCP & CLI.
 func (e PeerEntry) ToPeerConfig() PeerConfig {
@@ -86,17 +90,33 @@ type PeersBook struct {
 	Peers    []PeerEntry `json:"peers"`
 }
 
-// Active returns the currently active workstation entry, if any.
+// Active returns the currently active enabled workstation entry, if any.
 func (b PeersBook) Active() (PeerEntry, bool) {
 	if len(b.Peers) == 0 {
 		return PeerEntry{}, false
 	}
 	for _, p := range b.Peers {
-		if p.ID == b.ActiveID || (b.ActiveID != "" && p.DeviceID == b.ActiveID) {
+		if !p.Disabled && (p.ID == b.ActiveID || (b.ActiveID != "" && p.DeviceID == b.ActiveID)) {
 			return p, true
 		}
 	}
-	return b.Peers[0], true
+	for _, p := range b.Peers {
+		if !p.Disabled {
+			return p, true
+		}
+	}
+	return PeerEntry{}, false
+}
+
+// EnabledCount returns the number of currently enabled workstations.
+func (b PeersBook) EnabledCount() int {
+	n := 0
+	for _, p := range b.Peers {
+		if !p.Disabled {
+			n++
+		}
+	}
+	return n
 }
 
 // LoadPeersBook loads peers.json and seamlessly migrates/syncs an existing peer.json
@@ -149,18 +169,9 @@ func LoadPeersBook(peersPath, legacyPeerPath string) (PeersBook, error) {
 		}
 	}
 
-	// Ensure ActiveID always points to an existing peer when list is non-empty.
-	if len(book.Peers) > 0 {
-		validActive := false
-		for _, p := range book.Peers {
-			if p.ID == book.ActiveID {
-				validActive = true
-				break
-			}
-		}
-		if !validActive {
-			book.ActiveID = book.Peers[0].ID
-		}
+	// Ensure ActiveID always points to an existing ENABLED peer when at least one is enabled.
+	if active, ok := book.Active(); ok {
+		book.ActiveID = active.ID
 	} else {
 		book.ActiveID = ""
 	}
@@ -208,13 +219,40 @@ func (b *PeersBook) UpsertPeer(pc PeerConfig, alias string) PeerEntry {
 	return entry
 }
 
-// SetActive switches the active workstation by ID or DeviceID.
+// SetActive switches the default active workstation by ID or DeviceID (auto-enabling it if paused).
 func (b *PeersBook) SetActive(id string) (PeerEntry, error) {
 	id = strings.TrimSpace(id)
-	for _, p := range b.Peers {
-		if p.ID == id || p.DeviceID == id {
-			b.ActiveID = p.ID
-			return p, nil
+	for i := range b.Peers {
+		if b.Peers[i].ID == id || b.Peers[i].DeviceID == id {
+			b.Peers[i].Disabled = false
+			b.ActiveID = b.Peers[i].ID
+			return b.Peers[i], nil
+		}
+	}
+	return PeerEntry{}, fmt.Errorf("workstation not found: %s", id)
+}
+
+// SetEnabled enables or disables connection & MCP access for one saved workstation
+// without removing its paired credentials or TLS pin.
+func (b *PeersBook) SetEnabled(id string, enabled bool) (PeerEntry, error) {
+	id = strings.TrimSpace(id)
+	for i := range b.Peers {
+		if b.Peers[i].ID == id || b.Peers[i].DeviceID == id {
+			b.Peers[i].Disabled = !enabled
+			if enabled {
+				if active, ok := b.Active(); !ok || b.ActiveID == "" {
+					b.ActiveID = b.Peers[i].ID
+				} else {
+					b.ActiveID = active.ID
+				}
+			} else if b.ActiveID == b.Peers[i].ID {
+				if next, ok := b.Active(); ok {
+					b.ActiveID = next.ID
+				} else {
+					b.ActiveID = ""
+				}
+			}
+			return b.Peers[i], nil
 		}
 	}
 	return PeerEntry{}, fmt.Errorf("workstation not found: %s", id)
@@ -248,8 +286,8 @@ func (b *PeersBook) Remove(id string) error {
 	wasActive := b.Peers[idx].ID == b.ActiveID
 	b.Peers = append(b.Peers[:idx], b.Peers[idx+1:]...)
 	if wasActive {
-		if len(b.Peers) > 0 {
-			b.ActiveID = b.Peers[0].ID
+		if next, ok := b.Active(); ok {
+			b.ActiveID = next.ID
 		} else {
 			b.ActiveID = ""
 		}
@@ -269,6 +307,86 @@ func (b *PeersBook) UpdateEndpoints(id string, endpoints []string) bool {
 		}
 	}
 	return false
+}
+
+// ResolveTarget finds a single unambiguous ENABLED workstation matching target (by ID/DeviceID,
+// Alias, or HostName). Empty target resolves to the active enabled workstation. Wildcard
+// broadcast targets ("*", "all") and disabled workstations are explicitly rejected for safety.
+func (b PeersBook) ResolveTarget(target string) (PeerEntry, error) {
+	q := strings.TrimSpace(target)
+	if len(b.Peers) == 0 {
+		return PeerEntry{}, errors.New("no paired workstations found; open RigLink to pair a desktop host first")
+	}
+	if q == "" {
+		active, ok := b.Active()
+		if !ok {
+			return PeerEntry{}, errors.New("all paired workstations are currently disabled in RigLink; enable one in the Devices tab first")
+		}
+		return active, nil
+	}
+	if q == "*" || strings.EqualFold(q, "all") {
+		return PeerEntry{}, errors.New("wildcard broadcast target ('*' / 'all') is forbidden for safety; specify each target workstation explicitly")
+	}
+
+	checkEnabled := func(p PeerEntry) (PeerEntry, error) {
+		if p.Disabled {
+			return PeerEntry{}, fmt.Errorf("workstation %q (%s) is disabled in RigLink; enable it in the Devices tab first", p.DisplayName(), p.DeviceID)
+		}
+		return p, nil
+	}
+
+	// 1. Exact ID / DeviceID match (case-insensitive).
+	for _, p := range b.Peers {
+		if strings.EqualFold(p.ID, q) || strings.EqualFold(p.DeviceID, q) {
+			return checkEnabled(p)
+		}
+	}
+
+	// 2. Alias match (must be unique).
+	var aliasHits []PeerEntry
+	for _, p := range b.Peers {
+		if p.Alias != "" && strings.EqualFold(strings.TrimSpace(p.Alias), q) {
+			aliasHits = append(aliasHits, p)
+		}
+	}
+	if len(aliasHits) == 1 {
+		return checkEnabled(aliasHits[0])
+	}
+	if len(aliasHits) > 1 {
+		return PeerEntry{}, ambiguousTargetError(q, aliasHits)
+	}
+
+	// 3. HostName match (must be unique).
+	var hostHits []PeerEntry
+	for _, p := range b.Peers {
+		if p.HostName != "" && strings.EqualFold(strings.TrimSpace(p.HostName), q) {
+			hostHits = append(hostHits, p)
+		}
+	}
+	if len(hostHits) == 1 {
+		return checkEnabled(hostHits[0])
+	}
+	if len(hostHits) > 1 {
+		return PeerEntry{}, ambiguousTargetError(q, hostHits)
+	}
+
+	avail := make([]string, 0, len(b.Peers))
+	for _, p := range b.Peers {
+		status := ""
+		if p.Disabled {
+			status = ", disabled"
+		}
+		avail = append(avail, fmt.Sprintf("%s (%s%s)", p.DisplayName(), p.DeviceID, status))
+	}
+	return PeerEntry{}, fmt.Errorf("target workstation %q not found; available workstations: %s", q, strings.Join(avail, ", "))
+}
+
+func ambiguousTargetError(query string, hits []PeerEntry) error {
+	ids := make([]string, 0, len(hits))
+	for _, p := range hits {
+		ids = append(ids, fmt.Sprintf("%s [%s]", p.DisplayName(), p.DeviceID))
+	}
+	return fmt.Errorf("ambiguous target %q matches %d workstations (%s); specify exact device_id to avoid targeting the wrong machine", query, len(hits), strings.Join(ids, ", "))
 }
 
 func samePeer(a PeerEntry, b PeerConfig) bool {

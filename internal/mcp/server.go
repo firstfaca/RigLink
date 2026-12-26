@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -16,10 +17,11 @@ import (
 )
 
 const (
-	ServerName = "riglink"
+	ServerName        = "riglink"
+	maxConcurrentTool = 8
 )
 
-// ToolBackend abstracts the remote desktop client so the MCP server can be
+// ToolBackend abstracts one remote desktop client so the MCP server can be
 // driven by a real pinned-TLS *client.Client or a mock in unit tests.
 type ToolBackend interface {
 	HostInfo(ctx context.Context, refreshEnvs bool) (protocol.HostInfoResponse, error)
@@ -35,6 +37,68 @@ type ToolBackend interface {
 	JobStatus(ctx context.Context, jobID string) (protocol.JobStatusResponse, error)
 	JobLogs(ctx context.Context, req protocol.JobLogsRequest) (protocol.JobLogsResponse, error)
 	JobKill(ctx context.Context, jobID string) (protocol.JobKillResponse, error)
+}
+
+// TargetInfo identifies the resolved workstation that handled a tool call.
+type TargetInfo struct {
+	ID          string
+	DeviceID    string
+	HostName    string
+	Alias       string
+	DisplayName string
+}
+
+// PeerListItem represents one paired workstation returned by peers_list.
+type PeerListItem struct {
+	ID          string   `json:"id"`
+	DeviceID    string   `json:"device_id"`
+	HostName    string   `json:"host_name"`
+	Alias       string   `json:"alias,omitempty"`
+	DisplayName string   `json:"display_name"`
+	Enabled     bool     `json:"enabled"`
+	Active      bool     `json:"active"`
+	CertShort   string   `json:"cert_short"`
+	Endpoints   []string `json:"endpoints,omitempty"`
+	Online      *bool    `json:"online,omitempty"`
+	RTTMS       float64  `json:"rtt_ms,omitempty"`
+	Endpoint    string   `json:"endpoint,omitempty"`
+	Error       string   `json:"error,omitempty"`
+}
+
+// MultiTargetBackend routes tool calls to any paired workstation by optional
+// target (device_id, alias, or host_name) and lists available workstations.
+type MultiTargetBackend interface {
+	ResolveBackend(target string) (ToolBackend, TargetInfo, int, error)
+	ListPeers(ctx context.Context, probe bool) ([]PeerListItem, string, error)
+}
+
+type singleTargetAdapter struct {
+	backend ToolBackend
+}
+
+func (a singleTargetAdapter) ResolveBackend(target string) (ToolBackend, TargetInfo, int, error) {
+	q := strings.TrimSpace(target)
+	if q == "*" || strings.EqualFold(q, "all") {
+		return nil, TargetInfo{}, 1, errors.New("wildcard broadcast target ('*' / 'all') is forbidden for safety; specify each target workstation explicitly")
+	}
+	if a.backend == nil {
+		return nil, TargetInfo{}, 0, errors.New("no remote workstation backend configured")
+	}
+	return a.backend, TargetInfo{ID: "default", DeviceID: "default", DisplayName: "default"}, 1, nil
+}
+
+func (a singleTargetAdapter) ListPeers(_ context.Context, _ bool) ([]PeerListItem, string, error) {
+	if a.backend == nil {
+		return []PeerListItem{}, "", nil
+	}
+	return []PeerListItem{{
+		ID:          "default",
+		DeviceID:    "default",
+		HostName:    "default",
+		DisplayName: "default",
+		Enabled:     true,
+		Active:      true,
+	}}, "default", nil
 }
 
 type rpcRequest struct {
@@ -77,31 +141,43 @@ type toolCallResult struct {
 	IsError bool          `json:"isError,omitempty"`
 }
 
-// Server implements newline-delimited JSON-RPC 2.0 MCP over stdio.
+// Server implements newline-delimited JSON-RPC 2.0 MCP over stdio with
+// concurrent multi-target tool execution and mutex-protected stdout framing.
 // Strictly ONLY valid JSON-RPC messages are written to out; all diagnostics go to errOut.
 type Server struct {
-	backend ToolBackend
+	router  MultiTargetBackend
 	in      io.Reader
 	out     io.Writer
 	errOut  io.Writer
 	writeMu sync.Mutex
 }
 
-// NewServer creates a stdio MCP server.
+// NewServer creates a stdio MCP server backed by a single ToolBackend.
 func NewServer(backend ToolBackend, in io.Reader, out io.Writer, errOut io.Writer) *Server {
+	return NewMultiServer(singleTargetAdapter{backend: backend}, in, out, errOut)
+}
+
+// NewMultiServer creates a multi-workstation stdio MCP server backed by a MultiTargetBackend.
+func NewMultiServer(router MultiTargetBackend, in io.Reader, out io.Writer, errOut io.Writer) *Server {
 	return &Server{
-		backend: backend,
-		in:      in,
-		out:     out,
-		errOut:  errOut,
+		router: router,
+		in:     in,
+		out:    out,
+		errOut: errOut,
 	}
 }
 
 // Serve reads line-delimited JSON-RPC 2.0 messages until EOF or ctx cancellation.
+// Tool calls execute concurrently across isolated target workstation clients (up to
+// maxConcurrentTool in flight) and wait to flush cleanly before Serve returns.
 func (s *Server) Serve(ctx context.Context) error {
 	scanner := bufio.NewScanner(s.in)
 	// Allow up to 16 MB JSON-RPC messages (e.g. fs_write payloads).
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+
+	sem := make(chan struct{}, maxConcurrentTool)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 
 	for scanner.Scan() {
 		if ctx.Err() != nil {
@@ -111,7 +187,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		if line == "" {
 			continue
 		}
-		s.handleLine(ctx, []byte(line))
+		s.handleLine(ctx, []byte(line), sem, &wg)
 	}
 	if err := scanner.Err(); err != nil {
 		s.logErr("stdin read error: %v", err)
@@ -120,7 +196,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	return nil
 }
 
-func (s *Server) handleLine(ctx context.Context, raw []byte) {
+func (s *Server) handleLine(ctx context.Context, raw []byte, sem chan struct{}, wg *sync.WaitGroup) {
 	var req rpcRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		s.writeResponse(rpcResponse{
@@ -152,17 +228,17 @@ func (s *Server) handleLine(ctx context.Context, raw []byte) {
 					"name":    ServerName,
 					"version": version.Version,
 				},
-				"instructions": "RigLink connects you directly to a remote Windows GPU workstation over pinned TLS. " +
-					"Best practices: (1) Call host_info first to see disks, user_home/desktop_dir, GPU free VRAM, and discovered Conda/Python/uv environments; " +
-					"(2) Pass conda_env (e.g. 'pytorch' or 'base') directly to exec_cmd or job_start instead of hardcoding long paths or running interactive 'conda activate'; " +
-					"(3) Use exec_cmd only for short non-interactive commands (<=120s), and use job_start with an idempotency_key (and optional wait_s 0-10s for quick feedback) for GPU training or long compute; " +
-					"(4) Use job_logs with mode='tail'|'head'|'range' to inspect large logs without blowing up context; " +
-					"(5) Use fs_transfer to move binary/large files or result plots between local and remote machines via raw streaming (never base64-encode files in context).",
+				"instructions": "RigLink connects you directly to one or more paired remote Windows GPU workstations over pinned TLS. " +
+					"Best practices: (1) Call peers_list (optionally with probe=true) when working with multiple workstations, then pass target=<alias|host_name|device_id> to any tool to operate different machines in parallel (omit target to use the active default workstation; wildcard '*' is forbidden); " +
+					"(2) Call host_info first to see disks, user_home/desktop_dir, GPU free VRAM, and discovered Conda/Python/uv environments; " +
+					"(3) Pass conda_env (e.g. 'pytorch' or 'base') directly to exec_cmd or job_start instead of hardcoding long paths or running interactive 'conda activate'; " +
+					"(4) Use exec_cmd only for short non-interactive commands (<=120s), and use job_start with an idempotency_key (and optional wait_s 0-10s for quick feedback) for GPU training or long compute; " +
+					"(5) Use job_logs with mode='tail'|'head'|'range' to inspect large logs without blowing up context; " +
+					"(6) Use fs_transfer to move binary/large files or result plots between local and remote machines via raw streaming (never base64-encode files in context).",
 			},
 		})
 
 	case "notifications/initialized", "initialized":
-		// Notification: no response required.
 		return
 
 	case "ping":
@@ -193,12 +269,20 @@ func (s *Server) handleLine(ctx context.Context, raw []byte) {
 			})
 			return
 		}
-		res := s.executeTool(ctx, params.Name, params.Arguments)
-		s.writeResponse(rpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result:  res,
-		})
+		reqID := append(json.RawMessage(nil), req.ID...)
+		callParams := params
+		sem <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			res := s.executeTool(ctx, callParams.Name, callParams.Arguments)
+			s.writeResponse(rpcResponse{
+				JSONRPC: "2.0",
+				ID:      reqID,
+				Result:  res,
+			})
+		}()
 
 	default:
 		if isNotification {
@@ -217,10 +301,42 @@ func (s *Server) executeTool(ctx context.Context, name string, rawArgs json.RawM
 		rawArgs = json.RawMessage("{}")
 	}
 
-	var (
-		res any
-		err error
-	)
+	if name == "peers_list" {
+		var args struct {
+			Probe bool `json:"probe"`
+		}
+		if err := json.Unmarshal(rawArgs, &args); err != nil {
+			return errorToolResult(err.Error())
+		}
+		peers, activeID, err := s.router.ListPeers(ctx, args.Probe)
+		if err != nil {
+			return errorToolResult(err.Error())
+		}
+		data, mErr := json.Marshal(map[string]any{
+			"active_id": activeID,
+			"count":     len(peers),
+			"peers":     peers,
+		})
+		if mErr != nil {
+			return errorToolResult("marshal peers_list error: " + mErr.Error())
+		}
+		return toolCallResult{
+			Content: []toolContent{{Type: "text", Text: string(data)}},
+		}
+	}
+
+	var targetWrap struct {
+		Target string `json:"target"`
+	}
+	_ = json.Unmarshal(rawArgs, &targetWrap)
+	explicitTarget := strings.TrimSpace(targetWrap.Target)
+
+	backend, targetInfo, totalPeers, err := s.router.ResolveBackend(explicitTarget)
+	if err != nil {
+		return errorToolResult(err.Error())
+	}
+
+	var res any
 
 	switch name {
 	case "host_info":
@@ -228,61 +344,61 @@ func (s *Server) executeTool(ctx context.Context, name string, rawArgs json.RawM
 			RefreshEnvs bool `json:"refresh_envs"`
 		}
 		if err = json.Unmarshal(rawArgs, &args); err == nil {
-			res, err = s.backend.HostInfo(ctx, args.RefreshEnvs)
+			res, err = backend.HostInfo(ctx, args.RefreshEnvs)
 		}
 
 	case "fs_list":
 		var args protocol.FSListRequest
 		if err = json.Unmarshal(rawArgs, &args); err == nil {
-			res, err = s.backend.FSList(ctx, args)
+			res, err = backend.FSList(ctx, args)
 		}
 
 	case "fs_read":
 		var args protocol.FSReadRequest
 		if err = json.Unmarshal(rawArgs, &args); err == nil {
-			res, err = s.backend.FSRead(ctx, args)
+			res, err = backend.FSRead(ctx, args)
 		}
 
 	case "fs_write":
 		var args protocol.FSWriteRequest
 		if err = json.Unmarshal(rawArgs, &args); err == nil {
-			res, err = s.backend.FSWrite(ctx, args)
+			res, err = backend.FSWrite(ctx, args)
 		}
 
 	case "fs_edit":
 		var args protocol.FSEditRequest
 		if err = json.Unmarshal(rawArgs, &args); err == nil {
-			res, err = s.backend.FSEdit(ctx, args)
+			res, err = backend.FSEdit(ctx, args)
 		}
 
 	case "fs_search":
 		var args protocol.FSSearchRequest
 		if err = json.Unmarshal(rawArgs, &args); err == nil {
-			res, err = s.backend.FSSearch(ctx, args)
+			res, err = backend.FSSearch(ctx, args)
 		}
 
 	case "fs_manage":
 		var args protocol.FSManageRequest
 		if err = json.Unmarshal(rawArgs, &args); err == nil {
-			res, err = s.backend.FSManage(ctx, args)
+			res, err = backend.FSManage(ctx, args)
 		}
 
 	case "fs_transfer":
 		var args protocol.FSTransferRequest
 		if err = json.Unmarshal(rawArgs, &args); err == nil {
-			res, err = s.backend.FSTransfer(ctx, args)
+			res, err = backend.FSTransfer(ctx, args)
 		}
 
 	case "exec_cmd":
 		var args protocol.ExecCmdRequest
 		if err = json.Unmarshal(rawArgs, &args); err == nil {
-			res, err = s.backend.ExecCmd(ctx, args)
+			res, err = backend.ExecCmd(ctx, args)
 		}
 
 	case "job_start":
 		var args protocol.JobStartRequest
 		if err = json.Unmarshal(rawArgs, &args); err == nil {
-			res, err = s.backend.JobStart(ctx, args)
+			res, err = backend.JobStart(ctx, args)
 		}
 
 	case "job_status":
@@ -290,13 +406,13 @@ func (s *Server) executeTool(ctx context.Context, name string, rawArgs json.RawM
 			JobID string `json:"job_id"`
 		}
 		if err = json.Unmarshal(rawArgs, &args); err == nil {
-			res, err = s.backend.JobStatus(ctx, args.JobID)
+			res, err = backend.JobStatus(ctx, args.JobID)
 		}
 
 	case "job_logs":
 		var args protocol.JobLogsRequest
 		if err = json.Unmarshal(rawArgs, &args); err == nil {
-			res, err = s.backend.JobLogs(ctx, args)
+			res, err = backend.JobLogs(ctx, args)
 		}
 
 	case "job_kill":
@@ -304,36 +420,55 @@ func (s *Server) executeTool(ctx context.Context, name string, rawArgs json.RawM
 			JobID string `json:"job_id"`
 		}
 		if err = json.Unmarshal(rawArgs, &args); err == nil {
-			res, err = s.backend.JobKill(ctx, args.JobID)
+			res, err = backend.JobKill(ctx, args.JobID)
 		}
 
 	default:
-		return toolCallResult{
-			Content: []toolContent{{Type: "text", Text: fmt.Sprintf("unknown tool: %s", name)}},
-			IsError: true,
-		}
+		return errorToolResult(fmt.Sprintf("unknown tool: %s", name))
 	}
 
 	if err != nil {
-		// Business / remote errors are returned with isError: true without breaking the MCP session.
-		return toolCallResult{
-			Content: []toolContent{{Type: "text", Text: err.Error()}},
-			IsError: true,
-		}
+		return errorToolResult(err.Error())
 	}
 
 	payload := compactMCPResult(name, res)
-	data, mErr := json.Marshal(payload)
+	data, mErr := marshalWithOptionalTarget(payload, explicitTarget, totalPeers, targetInfo)
 	if mErr != nil {
-		return toolCallResult{
-			Content: []toolContent{{Type: "text", Text: "marshal result error: " + mErr.Error()}},
-			IsError: true,
-		}
+		return errorToolResult("marshal result error: " + mErr.Error())
 	}
 	return toolCallResult{
 		Content: []toolContent{{Type: "text", Text: string(data)}},
 		IsError: false,
 	}
+}
+
+func errorToolResult(msg string) toolCallResult {
+	return toolCallResult{
+		Content: []toolContent{{Type: "text", Text: msg}},
+		IsError: true,
+	}
+}
+
+func marshalWithOptionalTarget(payload any, explicitTarget string, totalPeers int, info TargetInfo) ([]byte, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	// Preserve byte-for-byte compact output for single-machine default calls.
+	if explicitTarget == "" && totalPeers <= 1 {
+		return raw, nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return raw, nil
+	}
+	if info.DisplayName != "" {
+		obj["_target"] = info.DisplayName
+	}
+	if info.DeviceID != "" && info.DeviceID != info.DisplayName {
+		obj["_target_id"] = info.DeviceID
+	}
+	return json.Marshal(obj)
 }
 
 type compactFSEntry struct {
@@ -417,9 +552,30 @@ func negotiateProtocolVersion(requested string) string {
 	return "2024-11-05"
 }
 
-// ToolDefinitions returns the 13 RigLink MCP tools with JSON schemas.
+func targetPropSchema() map[string]any {
+	return map[string]any{
+		"type":        "string",
+		"description": "Optional target workstation (alias, host_name, or device_id from peers_list). Omit to use the currently active workstation. Wildcard '*' is forbidden.",
+	}
+}
+
+// ToolDefinitions returns the 14 RigLink MCP tools with JSON schemas.
 func ToolDefinitions() []toolDefinition {
-	return []toolDefinition{
+	defs := []toolDefinition{
+		{
+			Name:        "peers_list",
+			Description: "List all paired remote workstations saved in peers.json (with aliases, device_ids, and active flag). Optionally set probe=true to concurrently check live online reachability and RTT across all workstations.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"probe": map[string]any{
+						"type":        "boolean",
+						"description": "Concurrently probe online reachability and RTT for every paired workstation (default false).",
+						"default":     false,
+					},
+				},
+			},
+		},
 		{
 			Name:        "host_info",
 			Description: "Inspect remote workstation hardware (CPU, RAM, disks), NVIDIA GPU VRAM & compute processes, active access_mode/allowed_roots, and discovered local toolchains (Python, Conda, venv, uv, Git, Node, Go, FFmpeg, PowerShell).",
@@ -527,6 +683,7 @@ func ToolDefinitions() []toolDefinition {
 					"local_path":  map[string]any{"type": "string", "description": "Absolute file or directory path on the local controller PC."},
 					"remote_path": map[string]any{"type": "string", "description": "Absolute file or directory path on the remote workstation."},
 					"overwrite":   map[string]any{"type": "boolean", "description": "Overwrite existing destination file(s) (default true).", "default": true},
+					"conflict":    map[string]any{"type": "string", "enum": []string{"overwrite", "skip", "rename"}, "description": "Conflict policy when destination exists (overwrite, skip, or rename)."},
 				},
 				"required": []string{"direction", "local_path", "remote_path"},
 			},
@@ -602,4 +759,15 @@ func ToolDefinitions() []toolDefinition {
 			},
 		},
 	}
+
+	// Attach optional `target` parameter to every workstation-directed tool (all except peers_list).
+	for i := range defs {
+		if defs[i].Name == "peers_list" {
+			continue
+		}
+		if props, ok := defs[i].InputSchema["properties"].(map[string]any); ok {
+			props["target"] = targetPropSchema()
+		}
+	}
+	return defs
 }

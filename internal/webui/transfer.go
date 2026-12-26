@@ -37,10 +37,13 @@ type RootPreset struct {
 	Path  string `json:"path"`
 }
 
-// TransferTask tracks one user-initiated upload or download with pause/resume support.
+// TransferTask tracks one user-initiated upload or download with pause/resume
+// and per-workstation parallel execution support.
 type TransferTask struct {
 	ID               string     `json:"id"`
 	Name             string     `json:"name"`
+	TargetID         string     `json:"target_id,omitempty"`
+	TargetName       string     `json:"target_name,omitempty"`
 	Direction        string     `json:"direction"` // upload | download
 	Conflict         string     `json:"conflict"`  // overwrite | skip | rename
 	LocalPath        string     `json:"local_path"`
@@ -70,21 +73,33 @@ type transferManager struct {
 	tasks     map[string]*TransferTask
 	order     []string
 	cancels   map[string]context.CancelFunc
-	queueCh   chan string
+	targetChs map[string]chan string // one worker channel per target workstation for true multi-host parallelism
 	stopCh    chan struct{}
 	totalDone int
 }
 
 func newTransferManager(srv *Server) *transferManager {
-	tm := &transferManager{
-		srv:     srv,
-		tasks:   make(map[string]*TransferTask),
-		cancels: make(map[string]context.CancelFunc),
-		queueCh: make(chan string, 512),
-		stopCh:  make(chan struct{}),
+	return &transferManager{
+		srv:       srv,
+		tasks:     make(map[string]*TransferTask),
+		cancels:   make(map[string]context.CancelFunc),
+		targetChs: make(map[string]chan string),
+		stopCh:    make(chan struct{}),
 	}
-	go tm.worker()
-	return tm
+}
+
+func (tm *transferManager) dispatchLocked(targetID, taskID string) chan string {
+	key := strings.TrimSpace(targetID)
+	if key == "" {
+		key = "_default"
+	}
+	ch, ok := tm.targetChs[key]
+	if !ok {
+		ch = make(chan string, 256)
+		tm.targetChs[key] = ch
+		go tm.targetWorker(ch)
+	}
+	return ch
 }
 
 func (tm *transferManager) Stop() {
@@ -98,6 +113,10 @@ func (tm *transferManager) Stop() {
 }
 
 func (tm *transferManager) Enqueue(direction, name, localPath, remotePath, conflict string) TransferTask {
+	return tm.EnqueueForTarget("", "", direction, name, localPath, remotePath, conflict)
+}
+
+func (tm *transferManager) EnqueueForTarget(targetID, targetName, direction, name, localPath, remotePath, conflict string) TransferTask {
 	var b [4]byte
 	_, _ = rand.Read(b[:])
 	id := "tx-" + hex.EncodeToString(b[:])
@@ -119,6 +138,8 @@ func (tm *transferManager) Enqueue(direction, name, localPath, remotePath, confl
 	task := &TransferTask{
 		ID:             id,
 		Name:           name,
+		TargetID:       strings.TrimSpace(targetID),
+		TargetName:     strings.TrimSpace(targetName),
 		Direction:      direction,
 		Conflict:       config.NormalizeConflictPolicy(conflict),
 		LocalPath:      localPath,
@@ -135,11 +156,12 @@ func (tm *transferManager) Enqueue(direction, name, localPath, remotePath, confl
 	tm.mu.Lock()
 	tm.tasks[id] = task
 	tm.order = append(tm.order, id)
+	ch := tm.dispatchLocked(task.TargetID, id)
 	cp := snapshotTask(task)
 	tm.mu.Unlock()
 
 	select {
-	case tm.queueCh <- id:
+	case ch <- id:
 	default:
 	}
 	return cp
@@ -206,7 +228,11 @@ func (tm *transferManager) Pause(id string) {
 }
 
 func (tm *transferManager) Resume(id string) {
-	var toEnqueue []string
+	type item struct {
+		ch chan string
+		id string
+	}
+	var toEnqueue []item
 	tm.mu.Lock()
 	resumeOne := func(tid string, t *TransferTask, allowRetry bool) {
 		if t.State == "paused" || (allowRetry && (t.State == "failed" || t.State == "cancelled")) {
@@ -216,7 +242,8 @@ func (tm *transferManager) Resume(id string) {
 			t.FinishedAt = nil
 			t.SpeedBytesPerSec = 0
 			t.SpeedMBPS = 0
-			toEnqueue = append(toEnqueue, tid)
+			ch := tm.dispatchLocked(t.TargetID, tid)
+			toEnqueue = append(toEnqueue, item{ch: ch, id: tid})
 		}
 	}
 	if id == "" || id == "all" {
@@ -230,9 +257,9 @@ func (tm *transferManager) Resume(id string) {
 	}
 	tm.mu.Unlock()
 
-	for _, tid := range toEnqueue {
+	for _, it := range toEnqueue {
 		select {
-		case tm.queueCh <- tid:
+		case it.ch <- it.id:
 		default:
 		}
 	}
@@ -297,12 +324,12 @@ func (tm *transferManager) Clear(id string) {
 	tm.order = kept
 }
 
-func (tm *transferManager) worker() {
+func (tm *transferManager) targetWorker(ch <-chan string) {
 	for {
 		select {
 		case <-tm.stopCh:
 			return
-		case id := <-tm.queueCh:
+		case id := <-ch:
 			tm.runOne(id)
 		}
 	}
@@ -356,6 +383,7 @@ func (tm *transferManager) runOne(id string) {
 	}
 	task.State = "running"
 	task.pauseRequested = false
+	targetID := task.TargetID
 	dir := task.Direction
 	localPath := task.LocalPath
 	remotePath := task.RemotePath
@@ -375,7 +403,7 @@ func (tm *transferManager) runOne(id string) {
 		tm.mu.Unlock()
 	}()
 
-	cli, err := tm.srv.getRemoteClient()
+	cli, _, err := tm.srv.getRemoteClientFor(targetID)
 	if err != nil {
 		tm.finishTask(id, "failed", 0, 0, 0, 0, 0, err.Error())
 		return
@@ -705,7 +733,8 @@ func (s *Server) handleLocalReveal(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRemoteFSRoots(w http.ResponseWriter, r *http.Request) {
-	cli, err := s.getRemoteClient()
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	cli, entry, err := s.getRemoteClientFor(target)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -743,6 +772,8 @@ func (s *Server) handleRemoteFSRoots(w http.ResponseWriter, r *http.Request) {
 		defaultPath = presets[0].Path
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
+		"target_id":    entry.ID,
+		"target_name":  entry.DisplayName(),
 		"host_name":    info.HostName,
 		"access_mode":  info.AccessMode,
 		"default_path": defaultPath,
@@ -751,12 +782,13 @@ func (s *Server) handleRemoteFSRoots(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRemoteFSList(w http.ResponseWriter, r *http.Request) {
-	cli, err := s.getRemoteClient()
+	q := r.URL.Query()
+	cli, _, err := s.getRemoteClientFor(strings.TrimSpace(q.Get("target")))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	target := strings.TrimSpace(r.URL.Query().Get("path"))
+	target := strings.TrimSpace(q.Get("path"))
 	if target == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path required"})
 		return
@@ -811,16 +843,17 @@ func (s *Server) handleRemoteFSMkdir(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	cli, err := s.getRemoteClient()
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
 	var req struct {
-		Path string `json:"path"`
+		Target string `json:"target"`
+		Path   string `json:"path"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	cli, _, err := s.getRemoteClientFor(req.Target)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
@@ -838,13 +871,9 @@ func (s *Server) handleRemoteFSDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	cli, err := s.getRemoteClient()
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
 	var req struct {
-		Paths []string `json:"paths"`
+		Target string   `json:"target"`
+		Paths  []string `json:"paths"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
@@ -852,6 +881,11 @@ func (s *Server) handleRemoteFSDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Paths) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "paths required"})
+		return
+	}
+	cli, _, err := s.getRemoteClientFor(req.Target)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -883,17 +917,18 @@ func (s *Server) handleRemoteFSRename(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	cli, err := s.getRemoteClient()
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
 	var req struct {
+		Target  string `json:"target"`
 		Src     string `json:"src"`
 		NewName string `json:"new_name"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	cli, _, err := s.getRemoteClientFor(req.Target)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	src := strings.TrimSpace(req.Src)
@@ -934,6 +969,7 @@ func (s *Server) handleTransfersStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		Target    string `json:"target"`
 		Direction string `json:"direction"` // upload | download
 		TargetDir string `json:"target_dir"`
 		Conflict  string `json:"conflict"` // overwrite | skip | rename
@@ -950,6 +986,11 @@ func (s *Server) handleTransfersStart(w http.ResponseWriter, r *http.Request) {
 	targetDir := strings.TrimSpace(req.TargetDir)
 	if (dir != "upload" && dir != "download") || targetDir == "" || len(req.Items) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请先选择要传输的文件/文件夹并确认目标目录"})
+		return
+	}
+	_, entry, err := s.getRemoteClientFor(req.Target)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	conflict := strings.TrimSpace(req.Conflict)
@@ -970,10 +1011,10 @@ func (s *Server) handleTransfersStart(w http.ResponseWriter, r *http.Request) {
 		}
 		if dir == "upload" {
 			remoteDst := strings.TrimRight(targetDir, `\/`) + `\` + name
-			created = append(created, s.transfers.Enqueue("upload", name, src, remoteDst, conflict))
+			created = append(created, s.transfers.EnqueueForTarget(entry.ID, entry.DisplayName(), "upload", name, src, remoteDst, conflict))
 		} else {
 			localDst := filepath.Join(targetDir, name)
-			created = append(created, s.transfers.Enqueue("download", name, localDst, src, conflict))
+			created = append(created, s.transfers.EnqueueForTarget(entry.ID, entry.DisplayName(), "download", name, localDst, src, conflict))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"enqueued": created})

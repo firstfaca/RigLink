@@ -9,6 +9,11 @@ let state = {
   auditEntries: null,
   peerStatuses: {},
   speedTest: null,
+  wsTarget: "",
+  txTarget: "",
+  lcTarget: "",
+  devSearch: "",
+  devFilter: "all",
   probedFP: "",
   currentLogJobID: "",
   lastDiagPrompt: "",
@@ -161,9 +166,12 @@ function renderOTPCells(code, active) {
 }
 
 // --- Bilingual Language Switcher ---
-async function setLanguage(lang, persist = true) {
-  currentLang = lang === "en" ? "en" : "zh-CN";
-  try { localStorage.setItem("riglink_lang", currentLang); } catch {}
+async function setLanguage(pref, persist = true) {
+  langPref = (pref === "auto" || pref === "en" || pref === "zh-CN") ? pref : "zh-CN";
+  currentLang = resolveLangPref(langPref);
+  try { localStorage.setItem("riglink_lang", langPref); } catch {}
+  const langSel = document.getElementById("pref-language");
+  if (langSel) langSel.value = langPref;
   applyStaticI18n();
   renderOverviewDynamic();
   renderHostDynamic(false);
@@ -179,21 +187,24 @@ async function setLanguage(lang, persist = true) {
     if (txState.lastTransferPayload) renderTransferQueue(txState.lastTransferPayload);
   }
   if (persist) {
-    api("/ui/api/prefs", { method: "POST", body: JSON.stringify({ language: currentLang }) }).catch(() => {});
+    api("/ui/api/prefs", { method: "POST", body: JSON.stringify({ language: langPref }) })
+      .then((p) => { if (state.overview) state.overview.prefs = p; })
+      .catch(() => {});
   }
 }
 
-async function toggleLanguage() {
-  const next = currentLang === "en" ? "zh-CN" : "en";
-  await setLanguage(next, true);
-  toast(t("toast_lang_switched"));
+async function saveLanguagePref(pref) {
+  await setLanguage(pref, true);
+  toast(t("toast_pref_saved"));
 }
 
 // --- Navigation ---
 function switchTab(tab) {
   document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
-  if (tab === "workstation") {
+  if (tab === "devices") {
+    loadOverview();
+  } else if (tab === "workstation") {
     refreshWorkstation(false);
     refreshJobs();
   } else if (tab === "transfer") {
@@ -218,8 +229,11 @@ async function loadOverview() {
     state.overview = data;
     if (data.prefs?.language && !window.__riglinkLangBooted) {
       window.__riglinkLangBooted = true;
-      currentLang = data.prefs.language === "en" ? "en" : "zh-CN";
-      try { localStorage.setItem("riglink_lang", currentLang); } catch {}
+      langPref = (data.prefs.language === "auto" || data.prefs.language === "en" || data.prefs.language === "zh-CN")
+        ? data.prefs.language
+        : "auto";
+      currentLang = resolveLangPref(langPref);
+      try { localStorage.setItem("riglink_lang", langPref); } catch {}
       applyStaticI18n();
     }
     if (data.version) {
@@ -253,105 +267,248 @@ function renderOverviewDynamic() {
   }
 
   const peerCount = document.getElementById("nav-peer-count");
-  const strip = document.getElementById("saved-peer-strip");
   const mcpTag = document.getElementById("mcp-status-tag");
   const peers = data.peers || [];
+  const enabledPeers = peers.filter((p) => p.enabled !== false);
 
   // Sync desktop preferences controls
   if (data.prefs) {
-    const closeSel = document.getElementById("pref-close-action");
-    if (closeSel) closeSel.value = data.prefs.close_action || "tray";
+    const langSel = document.getElementById("pref-language");
+    if (langSel) langSel.value = data.prefs.language || langPref || "auto";
+    const closeSw = document.getElementById("pref-close-tray");
+    if (closeSw) closeSw.checked = (data.prefs.close_action || "tray") === "tray";
+    const launchSw = document.getElementById("pref-launch-login");
+    if (launchSw) launchSw.checked = !!data.prefs.launch_at_login;
+    const launchWrap = document.getElementById("pref-launch-login-wrap");
+    if (launchWrap && data.autostart_supported === false) launchWrap.classList.add("hidden");
     const asChk = document.getElementById("pref-autostart-host");
     if (asChk) asChk.checked = !!data.prefs.autostart_host;
-    const asWrap = document.getElementById("pref-autostart-wrap");
-    if (asWrap && data.autostart_supported === false) asWrap.classList.add("hidden");
     const conflictSel = document.getElementById("tx-conflict-select");
     if (conflictSel && data.prefs.transfer_conflict) conflictSel.value = data.prefs.transfer_conflict;
   }
 
-  if (data.peer && data.peer.paired) {
-    const totalPeers = Math.max(1, peers.length);
-    peerCount.textContent = `1/${totalPeers}`;
-    peerCount.classList.add("ok");
-    const displayHost = data.peer.display || data.peer.host_name;
-    mcpTag.textContent = t("mcp_status_ready", { host: displayHost });
-    mcpTag.className = "tag tag-green";
+  peerCount.textContent = `${enabledPeers.length}/${peers.length}`;
+  peerCount.classList.toggle("ok", enabledPeers.length > 0);
 
-    const primaryEP = (data.peer.endpoints && data.peer.endpoints[0]) || "";
-    strip.innerHTML = `
-      <div class="peer-pill-card">
-        <div class="peer-hero-left">
-          <div class="peer-avatar">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2.5"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3"/></svg>
-          </div>
-          <div>
-            <div class="peer-name">
-              <span>${esc(displayHost)}</span>
-              ${data.peer.alias ? `<span class="muted-inline mono">(${esc(data.peer.host_name)})</span>` : ""}
-              <span class="tag tag-green">${esc(t("peer_tls_pinned"))}</span>
-            </div>
-            <div class="peer-sub">${esc(t("peer_fp_sub", { id: data.peer.device_id, fp: data.peer.cert_short }))}${primaryEP ? " · " + esc(primaryEP) : ""}</div>
-          </div>
-        </div>
-        <div class="peer-hero-actions">
-          <button class="btn-primary btn-xs" onclick="switchTab('workstation')">${esc(t("btn_enter_ws"))}</button>
-          <button class="btn-outline btn-xs" onclick="switchTab('transfer')">${esc(t("btn_open_transfer"))}</button>
-          <button class="btn-outline btn-xs" onclick="switchTab('linkcheck'); runLinkCheck(false);">${esc(t("btn_speed_test"))}</button>
-          <button class="btn-ghost btn-xs" onclick="renamePeerAliasByID('${esc(data.peer.id || data.peer.device_id)}')">${esc(t("btn_alias_peer"))}</button>
-          <button class="btn-ghost btn-xs" onclick="unpairPeer()">${esc(t("btn_unpair"))}</button>
-        </div>
-      </div>
-    `;
+  if (data.peer && data.peer.paired && enabledPeers.length > 0) {
+    const displayHost = data.peer.display || data.peer.host_name;
+    mcpTag.textContent = enabledPeers.length > 1
+      ? t("mcp_status_multi", { n: enabledPeers.length })
+      : t("mcp_status_ready", { host: displayHost });
+    mcpTag.className = "tag tag-green";
     setFooter(t("footer_paired", { host: displayHost }), "green");
+  } else if (peers.length > 0) {
+    mcpTag.textContent = t("mcp_status_disabled");
+    mcpTag.className = "tag tag-amber";
+    setFooter(t("footer_all_disabled"), "amber");
   } else {
-    peerCount.textContent = "0/1";
-    peerCount.classList.remove("ok");
     mcpTag.textContent = t("mcp_status_unpaired");
     mcpTag.className = "tag tag-amber";
-    strip.innerHTML = `<div class="empty-inline">${esc(t("empty_saved_peers"))}</div>`;
     setFooter(t("footer_ready"));
   }
 
-  renderPeersBook(peers);
+  renderDevicesGrid(peers);
+  syncTargetSelectors(enabledPeers, data.active_peer_id || "");
 
   document.getElementById("mcp-json").textContent = data.mcp_json || "";
   document.getElementById("mcp-exe-path").textContent = data.exe_path || "";
 }
 
-function renderPeersBook(peers) {
-  const bar = document.getElementById("peers-book-bar");
-  if (!bar) return;
-  if (!peers || peers.length <= 1) {
-    bar.classList.add("hidden");
-    bar.innerHTML = "";
+function syncTargetSelectors(enabledPeers, activeID) {
+  const validIDs = new Set((enabledPeers || []).map((p) => p.id));
+  const fallbackID = validIDs.has(activeID) ? activeID : ((enabledPeers && enabledPeers[0]?.id) || "");
+  if (!state.wsTarget || !validIDs.has(state.wsTarget)) state.wsTarget = fallbackID;
+  if (!state.txTarget || !validIDs.has(state.txTarget)) state.txTarget = fallbackID;
+  if (!state.lcTarget || !validIDs.has(state.lcTarget)) state.lcTarget = fallbackID;
+
+  const multi = (enabledPeers || []).length > 1;
+  const optsHTML = (enabledPeers || []).map((p) => `<option value="${esc(p.id)}">${esc(p.display || p.host_name)}</option>`).join("");
+
+  [
+    { el: document.getElementById("ws-target-select"), val: state.wsTarget },
+    { el: document.getElementById("tx-remote-target"), val: state.txTarget },
+    { el: document.getElementById("lc-target-select"), val: state.lcTarget },
+  ].forEach(({ el, val }) => {
+    if (!el) return;
+    el.innerHTML = optsHTML;
+    if (val) el.value = val;
+    el.classList.toggle("hidden", !multi);
+  });
+  const txRemoteName = document.getElementById("tx-remote-name");
+  if (txRemoteName) txRemoteName.classList.toggle("hidden", multi);
+}
+
+function openAddDevice() {
+  switchTab("connect");
+  setTimeout(() => document.getElementById("connect-input")?.focus(), 40);
+}
+
+function onDevSearch(val) {
+  state.devSearch = (val || "").trim().toLowerCase();
+  renderDevicesGrid(state.overview?.peers || []);
+}
+
+function setDevFilter(filter) {
+  state.devFilter = filter || "all";
+  document.querySelectorAll("#tab-devices .seg-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.devfilter === state.devFilter);
+  });
+  renderDevicesGrid(state.overview?.peers || []);
+}
+
+function openPeerInTab(id, tab) {
+  if (tab === "workstation") {
+    state.wsTarget = id;
+    switchTab("workstation");
+  } else if (tab === "transfer") {
+    state.txTarget = id;
+    txState.remote.path = "";
+    txState.remote.history = [];
+    txState.remote.selected.clear();
+    switchTab("transfer");
+  } else if (tab === "linkcheck") {
+    state.lcTarget = id;
+    document.getElementById("lc-speed-card")?.classList.add("hidden");
+    switchTab("linkcheck");
+    runLinkCheck(false);
+  }
+}
+
+function renderDevicesGrid(peers) {
+  const grid = document.getElementById("dev-grid");
+  if (!grid) return;
+  if (!peers || !peers.length) {
+    grid.innerHTML = `
+      <div class="dev-empty-card">
+        <div>${esc(t("dev_empty"))}</div>
+        <button class="btn-primary btn-sm" onclick="openAddDevice()">${esc(t("btn_add_first_device"))}</button>
+      </div>
+    `;
     return;
   }
-  bar.classList.remove("hidden");
-  bar.innerHTML = `
-    <div class="peers-book-head">
-      <span>${esc(t("peers_book_title", { n: peers.length }))}</span>
-      <button class="btn-ghost btn-xs" onclick="probeAllPeers()">${esc(t("btn_probe_all"))}</button>
-    </div>
-    <div class="peers-book-list">
-      ${peers.map((p) => {
-        const st = state.peerStatuses[p.id];
-        const dotCls = st ? (st.online ? "green" : "rose") : (p.active ? "amber" : "");
-        const rttTxt = st && st.online && st.rtt_ms ? ` · ${st.rtt_ms.toFixed(1)}ms` : "";
-        return `
-          <div class="peer-book-chip ${p.active ? "active" : ""}">
-            <span class="dot ${dotCls}"></span>
-            <strong>${esc(p.display || p.host_name)}</strong>
-            <span class="muted-inline mono">${esc(p.cert_short)}${esc(rttTxt)}</span>
-            ${p.active
-              ? `<span class="tag tag-green">${esc(t("peer_active_tag"))}</span>`
-              : `<button class="btn-outline btn-xs" onclick="activatePeerByID('${esc(p.id)}')">${esc(t("btn_switch_peer"))}</button>`}
-            <button class="btn-ghost btn-xs" onclick="renamePeerAliasByID('${esc(p.id)}')">${esc(t("btn_alias_peer"))}</button>
-            ${!p.active ? `<button class="btn-ghost btn-xs" onclick="removeSavedPeer('${esc(p.id)}')">${esc(t("btn_remove_peer"))}</button>` : ""}
+
+  const q = state.devSearch || "";
+  const f = state.devFilter || "all";
+  const filtered = peers.filter((p) => {
+    const enabled = p.enabled !== false;
+    const st = state.peerStatuses[p.id];
+    if (f === "enabled" && !enabled) return false;
+    if (f === "online" && !(enabled && st && st.online)) return false;
+    if (q) {
+      const hay = [p.display, p.alias, p.host_name, p.device_id, p.cert_short, ...(p.endpoints || [])].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (!filtered.length) {
+    grid.innerHTML = `<div class="dev-empty-card"><div>${esc(t("dev_empty_filter"))}</div></div>`;
+    return;
+  }
+
+  grid.innerHTML = filtered.map((p) => {
+    const enabled = p.enabled !== false;
+    const isDefault = enabled && !!p.active;
+    const st = state.peerStatuses[p.id];
+    const primaryEP = (st && st.endpoint) || (p.endpoints && p.endpoints[0]) || "";
+    const metaParts = [p.device_id, p.cert_short];
+    if (p.alias && p.host_name && p.alias !== p.host_name) metaParts.push(p.host_name);
+    if (primaryEP) metaParts.push(primaryEP);
+
+    let statusCls = "";
+    let dotCls = "";
+    let statusTxt = "";
+    if (!enabled) {
+      dotCls = "";
+      statusTxt = t("dev_status_disabled");
+    } else if (st && st.online) {
+      statusCls = "ok";
+      dotCls = "green";
+      statusTxt = t("dev_status_online", { rtt: (st.rtt_ms || 0).toFixed(1) });
+    } else if (st && st.online === false && st.enabled !== false) {
+      statusCls = "bad";
+      dotCls = "rose";
+      statusTxt = t("dev_status_offline");
+    } else {
+      dotCls = "amber";
+      statusTxt = t("dev_status_ready");
+    }
+
+    return `
+      <div class="dev-card ${enabled ? "" : "is-disabled"}">
+        <div class="dev-card-top">
+          <div class="dev-card-head-left">
+            <span class="dev-card-title" title="${esc(p.display || p.host_name)}">${esc(p.display || p.host_name)}</span>
+            ${isDefault ? `<span class="tag tag-green">${esc(t("dev_default_tag"))}</span>` : ""}
           </div>
-        `;
-      }).join("")}
-    </div>
-  `;
+          <div class="dev-card-head-right">
+            <button class="dev-icon-btn ${isDefault ? "starred" : ""}" onclick="activatePeerByID('${esc(p.id)}')" title="${esc(t("dev_set_default_title"))}">${isDefault ? "★" : "☆"}</button>
+            <label class="dev-power-pill" title="${esc(enabled ? t("dev_enabled_state") : t("dev_disabled_state"))}">
+              <span class="dev-power-lbl">${esc(enabled ? t("dev_enabled_state") : t("dev_disabled_state"))}</span>
+              <span class="sw"><input type="checkbox" ${enabled ? "checked" : ""} onchange="togglePeerEnabled('${esc(p.id)}', this.checked)" /><span class="sw-track"></span></span>
+            </label>
+            <button class="dev-icon-btn del" onclick="removeSavedPeer('${esc(p.id)}')" title="${esc(t("dev_remove_title"))}">✕</button>
+          </div>
+        </div>
+        <div class="dev-card-body">
+          <div class="dev-card-meta" title="${esc(metaParts.join(" · "))}">${esc(metaParts.join(" · "))}</div>
+          <div class="dev-card-status ${statusCls} mt-6">
+            <span class="dot ${dotCls}"></span>
+            <span>${esc(statusTxt)}</span>
+          </div>
+        </div>
+        <div class="dev-card-actions">
+          <button class="btn-outline btn-xs" ${enabled ? "" : "disabled"} onclick="openPeerInTab('${esc(p.id)}', 'workstation')">${esc(t("dev_btn_ws"))}</button>
+          <button class="btn-outline btn-xs" ${enabled ? "" : "disabled"} onclick="openPeerInTab('${esc(p.id)}', 'transfer')">${esc(t("dev_btn_tx"))}</button>
+          <button class="btn-outline btn-xs" ${enabled ? "" : "disabled"} onclick="openPeerInTab('${esc(p.id)}', 'linkcheck')">${esc(t("dev_btn_lc"))}</button>
+          <button class="btn-ghost btn-xs" style="margin-left:auto" onclick="renamePeerAliasByID('${esc(p.id)}')">${esc(t("dev_btn_edit"))}</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function togglePeerEnabled(id, enabled) {
+  const peer = (state.overview?.peers || []).find((p) => p.id === id);
+  const display = peer ? (peer.display || peer.host_name) : id;
+  try {
+    await api("/ui/api/peers/toggle", { method: "POST", body: JSON.stringify({ id, enabled: !!enabled }) });
+    if (!enabled) {
+      delete state.peerStatuses[id];
+    }
+    toast(enabled ? t("toast_peer_enabled", { host: display }) : t("toast_peer_disabled", { host: display }));
+    await loadOverview();
+    if (enabled) probeAllPeers(true);
+  } catch (e) {
+    toast(t("toast_op_fail", { err: e.message }));
+    await loadOverview();
+  }
+}
+
+function peerDisplayByID(id) {
+  const p = (state.overview?.peers || []).find((x) => x.id === id);
+  return p ? (p.display || p.host_name) : (state.overview?.peer?.display || state.overview?.peer?.host_name || t("tx_remote"));
+}
+
+function onWSTargetChange(id) {
+  state.wsTarget = id;
+  closeJobLogs();
+  refreshWorkstation(false);
+  refreshJobs();
+}
+
+function onTxTargetChange(id) {
+  state.txTarget = id;
+  txState.remote.path = "";
+  txState.remote.history = [];
+  txState.remote.selected.clear();
+  loadSideRoots("remote");
+}
+
+function onLCTargetChange(id) {
+  state.lcTarget = id;
+  document.getElementById("lc-speed-card")?.classList.add("hidden");
+  runLinkCheck(false);
 }
 
 async function activatePeerByID(id) {
@@ -359,6 +516,9 @@ async function activatePeerByID(id) {
   const display = peer ? (peer.display || peer.host_name) : id;
   try {
     await api("/ui/api/peers/activate", { method: "POST", body: JSON.stringify({ id }) });
+    state.wsTarget = id;
+    state.txTarget = id;
+    state.lcTarget = id;
     txState.initialized = false;
     txState.remote.path = "";
     state.workstation = null;
@@ -392,23 +552,35 @@ async function renamePeerAliasByID(id) {
 }
 
 async function removeSavedPeer(id) {
+  const peer = (state.overview?.peers || []).find((p) => p.id === id);
+  const display = peer ? (peer.display || peer.host_name) : id;
+  const ok = await openModal({
+    title: t("dev_remove_title"),
+    bodyHTML: esc(t("confirm_remove_peer", { host: display })),
+    okText: t("btn_remove_peer"),
+    okDanger: true,
+    focusCancel: true,
+  });
+  if (!ok) return;
   try {
     await api("/ui/api/peers/remove", { method: "POST", body: JSON.stringify({ id }) });
+    delete state.peerStatuses[id];
+    toast(t("toast_peer_removed", { host: display }));
     await loadOverview();
   } catch (e) {
     toast(t("toast_op_fail", { err: e.message }));
   }
 }
 
-async function probeAllPeers() {
+async function probeAllPeers(silent = false) {
   try {
     const d = await api("/ui/api/peers/probe-all", { method: "POST" });
     for (const s of d.statuses || []) {
       state.peerStatuses[s.id] = s;
     }
-    renderPeersBook(state.overview?.peers || []);
+    renderOverviewDynamic();
   } catch (e) {
-    toast(t("toast_op_fail", { err: e.message }));
+    if (!silent) toast(t("toast_op_fail", { err: e.message }));
   }
 }
 
@@ -511,7 +683,25 @@ function renderHostDynamic(populateForm = false) {
     document.getElementById("cfg-relay-url").value = c.relay_url || "";
     document.getElementById("cfg-enable-shell").checked = !!c.enable_shell;
     document.getElementById("cfg-p2p").checked = !!c.p2p_enabled;
+    syncRootsVisibility();
   }
+}
+
+function syncRootsVisibility() {
+  const mode = document.getElementById("cfg-access-mode")?.value || "scoped";
+  const wrap = document.getElementById("cfg-roots-wrap");
+  if (wrap) wrap.classList.toggle("hidden", mode === "full_host");
+}
+
+function switchSecLogTab(tab) {
+  const isAudit = tab !== "runtime";
+  document.querySelectorAll("#tab-security .seg-tab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.logtab === (isAudit ? "audit" : "runtime"));
+  });
+  document.getElementById("sec-panel-audit")?.classList.toggle("hidden", !isAudit);
+  document.getElementById("sec-panel-runtime")?.classList.toggle("hidden", isAudit);
+  document.getElementById("sec-audit-actions")?.classList.toggle("hidden", !isAudit);
+  document.getElementById("sec-runtime-actions")?.classList.toggle("hidden", isAudit);
 }
 
 async function toggleHostQuick() {
@@ -600,8 +790,10 @@ async function relaunchApp() {
 
 async function saveAutoUpdatePref(enabled) {
   try {
-    await api("/ui/api/prefs", { method: "POST", body: JSON.stringify({ auto_check_updates: !!enabled }) });
+    const p = await api("/ui/api/prefs", { method: "POST", body: JSON.stringify({ auto_check_updates: !!enabled }) });
+    if (state.overview) state.overview.prefs = p;
     if (state.update) state.update.auto_check_updates = !!enabled;
+    toast(t("toast_pref_saved"));
   } catch (e) {
     toast(t("toast_op_fail", { err: e.message }));
   }
@@ -613,11 +805,25 @@ async function saveCloseActionPref(action) {
     if (state.overview) state.overview.prefs = p;
     toast(t("toast_pref_saved"));
   } catch (e) {
+    const sw = document.getElementById("pref-close-tray");
+    if (sw) sw.checked = action !== "tray";
     toast(t("toast_op_fail", { err: e.message }));
   }
 }
 
-async function saveAutoStartPref(enabled) {
+async function saveLaunchAtLoginPref(enabled) {
+  try {
+    const p = await api("/ui/api/prefs", { method: "POST", body: JSON.stringify({ launch_at_login: !!enabled }) });
+    if (state.overview) state.overview.prefs = p;
+    toast(t("toast_pref_saved"));
+  } catch (e) {
+    const chk = document.getElementById("pref-launch-login");
+    if (chk) chk.checked = !enabled;
+    toast(t("toast_op_fail", { err: e.message }));
+  }
+}
+
+async function saveAutoStartHostPref(enabled) {
   try {
     const p = await api("/ui/api/prefs", { method: "POST", body: JSON.stringify({ autostart_host: !!enabled }) });
     if (state.overview) state.overview.prefs = p;
@@ -699,7 +905,7 @@ function renderUpdateState() {
 
   if (notesLink) {
     notesLink.href = notesUrl || "#";
-    notesLink.classList.toggle("hidden", !notesUrl || d.status === "idle");
+    notesLink.classList.toggle("hidden", !notesUrl);
   }
   if (progWrap) progWrap.classList.toggle("hidden", d.status !== "downloading");
   if (progBar) progBar.style.width = `${d.progress_pct || 0}%`;
@@ -913,10 +1119,12 @@ async function refreshWorkstation(refreshEnvs) {
   errEl.classList.add("hidden");
   setFooter(t("footer_ws_loading"), "amber");
   try {
-    const data = await api(`/ui/api/remote/host-info?refresh_envs=${refreshEnvs ? "true" : "false"}`);
+    const q = new URLSearchParams({ refresh_envs: refreshEnvs ? "true" : "false" });
+    if (state.wsTarget) q.set("target", state.wsTarget);
+    const data = await api(`/ui/api/remote/host-info?${q.toString()}`);
     state.workstation = data;
     renderWorkstationDynamic(data);
-    setFooter(t("footer_ws_ok", { host: data.host_info.host_name, ep: data.route?.endpoint || "" }), "green");
+    setFooter(t("footer_ws_ok", { host: data.target_name || data.host_info.host_name, ep: data.route?.endpoint || "" }), "green");
   } catch (e) {
     errEl.textContent = e.message;
     errEl.classList.remove("hidden");
@@ -998,7 +1206,8 @@ function renderWorkstationDynamic(data) {
 async function refreshJobs() {
   const el = document.getElementById("jobs-list");
   try {
-    const data = await api("/ui/api/remote/jobs");
+    const q = state.wsTarget ? `?target=${encodeURIComponent(state.wsTarget)}` : "";
+    const data = await api(`/ui/api/remote/jobs${q}`);
     state.jobs = data.jobs || [];
     renderJobsDynamic(state.jobs);
   } catch (e) {
@@ -1040,6 +1249,7 @@ async function submitJob() {
     const m = await api("/ui/api/remote/jobs/start", {
       method: "POST",
       body: JSON.stringify({
+        target: state.wsTarget || "",
         command,
         cwd: document.getElementById("job-cwd").value.trim(),
         conda_env: (document.getElementById("job-conda")?.value || "").trim(),
@@ -1058,7 +1268,7 @@ async function submitJob() {
 
 async function killJob(id) {
   try {
-    const r = await api("/ui/api/remote/jobs/kill", { method: "POST", body: JSON.stringify({ job_id: id }) });
+    const r = await api("/ui/api/remote/jobs/kill", { method: "POST", body: JSON.stringify({ target: state.wsTarget || "", job_id: id }) });
     toast(r.message || t("toast_job_killed"));
     refreshJobs();
     refreshWorkstation(false);
@@ -1087,6 +1297,7 @@ async function reloadJobLogs() {
     lines: document.getElementById("log-lines").value || "80",
     limit_lines: document.getElementById("log-lines").value || "80",
   });
+  if (state.wsTarget) q.set("target", state.wsTarget);
   try {
     const d = await api(`/ui/api/remote/jobs/logs?${q.toString()}`);
     document.getElementById("log-title").textContent = d.job_id;
@@ -1108,7 +1319,7 @@ async function runLinkCheck(smoke) {
   out.innerHTML = `<div class="empty-inline">${esc(smoke ? t("lc_running_smoke") : t("lc_running"))}</div>`;
   setFooter(t("footer_lc_running"), "amber");
   try {
-    const d = await api("/ui/api/link-check", { method: "POST", body: JSON.stringify({ smoke }) });
+    const d = await api("/ui/api/link-check", { method: "POST", body: JSON.stringify({ smoke, target: state.lcTarget || "" }) });
     state.lastDiagPrompt = d.ai_diag_prompt || "";
     const route = d.route || {};
     const cands = route.candidates || [];
@@ -1156,7 +1367,7 @@ async function runLinkSpeedTest() {
   if (btn) btn.disabled = true;
   setFooter(t("lc_speed_running"), "amber");
   try {
-    const res = await api("/ui/api/link-speedtest", { method: "POST" });
+    const res = await api("/ui/api/link-speedtest", { method: "POST", body: JSON.stringify({ target: state.lcTarget || "" }) });
     state.speedTest = res;
     renderSpeedTestCard(res);
     setFooter(`${fmtSpeed(res.download_bytes_per_sec)} ↓ · ${fmtSpeed(res.upload_bytes_per_sec)} ↑`, "green");
@@ -1361,10 +1572,12 @@ async function loadSideRoots(side) {
   const sel = document.getElementById(`tx-${side}-presets`);
   const rows = document.getElementById(`tx-${side}-rows`);
   try {
-    const endpoint = side === "local" ? "/ui/api/local/roots" : "/ui/api/remote/fs/roots";
+    const endpoint = side === "local"
+      ? "/ui/api/local/roots"
+      : `/ui/api/remote/fs/roots${state.txTarget ? `?target=${encodeURIComponent(state.txTarget)}` : ""}`;
     const d = await api(endpoint);
-    if (side === "remote" && d.host_name) {
-      document.getElementById("tx-remote-name").textContent = d.host_name;
+    if (side === "remote" && (d.target_name || d.host_name)) {
+      document.getElementById("tx-remote-name").textContent = d.target_name || d.host_name;
     }
     const presets = d.presets || [];
     sel.innerHTML = `<option value="">${esc(t("tx_presets_switch"))}</option>` + presets.map((p) => `<option value="${esc(p.path)}">${esc(p.label)} (${esc(p.path)})</option>`).join("");
@@ -1388,7 +1601,9 @@ async function txNavigate(side, targetPath, pushHistory = true) {
   rows.innerHTML = `<div class="empty-inline" style="padding:18px;text-align:center">${esc(t("tx_loading"))}</div>`;
   try {
     const base = side === "local" ? "/ui/api/local/list" : "/ui/api/remote/fs/list";
-    const d = await api(`${base}?path=${encodeURIComponent(targetPath)}`);
+    const qs = new URLSearchParams({ path: targetPath });
+    if (side === "remote" && state.txTarget) qs.set("target", state.txTarget);
+    const d = await api(`${base}?${qs.toString()}`);
     if (pushHistory && prev && prev !== d.path) {
       st.history.push(prev);
       if (st.history.length > 30) st.history.shift();
@@ -1434,7 +1649,8 @@ async function txMkdir(side) {
   const full = base.replace(/[\\/]+$/, "") + "\\" + name.trim();
   try {
     const url = side === "local" ? "/ui/api/local/mkdir" : "/ui/api/remote/fs/mkdir";
-    await api(url, { method: "POST", body: JSON.stringify({ path: full }) });
+    const body = side === "local" ? { path: full } : { target: state.txTarget || "", path: full };
+    await api(url, { method: "POST", body: JSON.stringify(body) });
     toast(t("toast_mkdir_ok", { name: name.trim() }));
     txRefresh(side);
   } catch (e) {
@@ -1642,9 +1858,10 @@ async function txConfirmDelete(side) {
   if (hasDir) warns += `<div class="modal-warn">${esc(t("modal_del_warn_dir"))}</div>`;
   if (!isLocal) warns += `<div class="modal-warn">${esc(t("modal_del_warn_remote"))}</div>`;
 
+  const remoteLabel = t("tx_remote_target_lbl", { host: peerDisplayByID(state.txTarget) });
   const ok = await openModal({
     title: t("modal_del_title"),
-    badge: isLocal ? t("tx_local") : t("tx_remote"),
+    badge: isLocal ? t("tx_local") : remoteLabel,
     badgeClass: isLocal ? "tag-muted" : "tag-rose",
     bodyHTML: `<div>${esc(desc)}</div><div class="modal-file-list">${preview}${more}</div>${warns}`,
     okText: isLocal ? t("modal_del_btn_local") : t("modal_del_btn_remote"),
@@ -1655,9 +1872,12 @@ async function txConfirmDelete(side) {
 
   try {
     const endpoint = isLocal ? "/ui/api/local/delete" : "/ui/api/remote/fs/delete";
+    const body = isLocal
+      ? { paths: targets.map((e) => e.path) }
+      : { target: state.txTarget || "", paths: targets.map((e) => e.path) };
     await api(endpoint, {
       method: "POST",
-      body: JSON.stringify({ paths: targets.map((e) => e.path) }),
+      body: JSON.stringify(body),
     });
     toast(isLocal ? t("toast_deleted_local", { n: targets.length }) : t("toast_deleted_remote", { n: targets.length }));
     txRefresh(side);
@@ -1679,9 +1899,12 @@ async function txRenameItem(side, idx) {
   if (!newName || !newName.trim() || newName.trim() === entry.name) return;
   try {
     const endpoint = side === "local" ? "/ui/api/local/rename" : "/ui/api/remote/fs/rename";
+    const body = side === "local"
+      ? { src: entry.path, new_name: newName.trim() }
+      : { target: state.txTarget || "", src: entry.path, new_name: newName.trim() };
     await api(endpoint, {
       method: "POST",
-      body: JSON.stringify({ src: entry.path, new_name: newName.trim() }),
+      body: JSON.stringify(body),
     });
     toast(t("toast_renamed", { name: newName.trim() }));
     txRefresh(side);
@@ -1752,7 +1975,7 @@ async function startSelectedTransfer(direction) {
   try {
     await api("/ui/api/transfers/start", {
       method: "POST",
-      body: JSON.stringify({ direction, target_dir: targetDir, conflict, items }),
+      body: JSON.stringify({ target: state.txTarget || "", direction, target_dir: targetDir, conflict, items }),
     });
     st.selected.clear();
     document.getElementById(`tx-${srcSide}-all`).checked = false;
@@ -1848,13 +2071,14 @@ function renderTransferQueue(d) {
       opBtn = `<button class="btn-ghost btn-xs" onclick="clearTransfers('${esc(tk.id)}')" title="${esc(t("tx_remove_one"))}">🗑</button>`;
     }
 
+    const remoteBadge = tk.target_name || t("tx_remote");
     return `
       <div class="tx-q-row">
         <div class="tq-name" title="${esc(tk.name)}">${SVG_FILE}<span>${esc(tk.name)}</span></div>
         <div class="tq-state">${stateHTML}</div>
         <div class="tq-size">${fmtBytes(tk.bytes_total || tk.bytes_done)}</div>
-        <div class="tq-path" title="${esc(tk.src_path)}"><span class="tag ${isUp ? "tag-muted" : "tag-green"}">${esc(isUp ? t("tx_local") : t("tx_remote"))}</span><span class="p mono">${esc(tk.src_path)}</span></div>
-        <div class="tq-path" title="${esc(tk.dst_path)}"><span class="tag ${isUp ? "tag-green" : "tag-muted"}">${esc(isUp ? t("tx_remote") : t("tx_local"))}</span><span class="p mono">${esc(tk.dst_path)}</span></div>
+        <div class="tq-path" title="${esc(tk.src_path)}"><span class="tag ${isUp ? "tag-muted" : "tag-green"}">${esc(isUp ? t("tx_local") : remoteBadge)}</span><span class="p mono">${esc(tk.src_path)}</span></div>
+        <div class="tq-path" title="${esc(tk.dst_path)}"><span class="tag ${isUp ? "tag-green" : "tag-muted"}">${esc(isUp ? remoteBadge : t("tx_local"))}</span><span class="p mono">${esc(tk.dst_path)}</span></div>
         <div class="tq-op">${opBtn}</div>
       </div>
     `;
@@ -1894,6 +2118,10 @@ document.addEventListener("contextmenu", (e) => {
 (async function boot() {
   applyStaticI18n();
   await Promise.all([loadOverview(), refreshHostState(true), refreshUpdateState()]);
+  // Non-blocking silent online probe for saved workstations so Connect hero bar shows live RTT.
+  if (state.overview?.peers?.length) {
+    setTimeout(() => probeAllPeers(true), 250);
+  }
   // Silent non-blocking auto-check for GitHub Releases updates (honors 6h throttle & user toggle)
   setTimeout(() => checkForUpdates(true), 1800);
 })();

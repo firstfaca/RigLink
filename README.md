@@ -14,7 +14,7 @@ Drop the exact same `riglink.exe` onto your desktop GPU workstation (e.g. Window
 
 No cloud accounts, no built-in public relays, no external runtimes — everything stays strictly local, encrypted end-to-end, and under your control.
 
-![RigLink English Interface (Remote Connect)](assets/preview-en.png)
+![RigLink English Interface (Devices & Multi-Workstation Control)](assets/preview-en.png)
 
 ---
 
@@ -27,9 +27,9 @@ No cloud accounts, no built-in public relays, no external runtimes — everythin
 ## Highlights
 
 ### Native Desktop Experience, Bilingual UI & Auto-Updates
-- **Compact Native Windows 11 Window**: Zero console flash (`-H=windowsgui`), Per-Monitor V2 HiDPI scaling, configurable **Minimize to System Tray vs. Direct Exit** close behavior, optional **Auto-Start Host on Windows Sign-In** (`HKCU\Run`), one-click `riglink://pair?...` invite tickets, and a **Saved Workstations Book** (`peers.json`) for multi-rig switching.
-- **Resumable Dual-Pane File Transfer**: Direct P2P streaming with **Pause / Resume / Retry** (offset-based chunked resume + SHA-256 verification), right-click context menu with two-step modal confirmation (**Windows Recycle Bin** for local deletes, policy-guarded remote delete & rename), column sorting, live search filter, conflict policies (`Overwrite` / `Skip` / `Auto-Rename`), drag-and-drop across panes, and sliding-window byte speeds (`GB/s` → `MB/s` → `KB/s` → `B/s`).
-- **Instant Bilingual UI (`English` / `简体中文`) & SHA-256 Auto-Updates**: One-click language switcher in the top bar plus rate-limit-free GitHub Releases updates (`release-manifest.json`) supporting both silent installer upgrades and atomic portable swaps.
+- **Compact Native Windows 11 Window & Multi-Workstation Devices Tab**: Zero console flash (`-H=windowsgui`), Per-Monitor V2 HiDPI scaling, dedicated **Devices** tab with live RTT badges and **per-workstation Enable/Disable pill switches** (instantly gating UI target selectors and MCP access without erasing credentials), lightweight per-tab workstation selectors across **Workstation**, **Transfer**, and **Link**, and a clean single-column **Settings** page with warm pill toggles (independent **Launch on Sign-In** `HKCU\Run`, **Auto-Start Host on Launch**, **Minimize to System Tray**, and **Follow System / 简体中文 / English** language selector).
+- **Resumable Dual-Pane File Transfer (Multi-Target Parallel)**: Direct P2P streaming with per-target parallel workers (upload/download to multiple workstations simultaneously), **Pause / Resume / Retry** (offset-based chunked resume + SHA-256 verification), right-click context menu with two-step modal confirmation (**Windows Recycle Bin** for local deletes, target-labeled policy-guarded remote delete & rename), column sorting, live search filter, conflict policies (`Overwrite` / `Skip` / `Auto-Rename`), drag-and-drop across panes, and sliding-window byte speeds (`GB/s` → `MB/s` → `KB/s` → `B/s`).
+- **Bilingual UI (`Follow System` / `English` / `简体中文`) & SHA-256 Auto-Updates**: Instant language switching in Settings plus rate-limit-free GitHub Releases updates (`release-manifest.json`) with automatic Windows System Proxy support, zero-popup silent installer upgrades (even while `riglink.exe mcp` is running), and atomic portable swaps.
 
 ### Dual-Stack Networking, Speedtest & Zero-Trust Pinning
 - **IPv4 + Global Campus IPv6 Racing & Bidirectional Speedtest**: Automatically listens on dual-stack TCP, races candidate endpoints in parallel with automatic endpoint promotion, and includes **Link Check** diagnostics with Min/Avg/P95 RTT, **Jitter**, packet loss, **zero-disk in-memory upload/download speedtest**, cross-subnet warnings, and proxy/TUN interference detection.
@@ -51,8 +51,11 @@ No cloud accounts, no built-in public relays, no external runtimes — everythin
 ### Remote Workstation Telemetry, GPU VRAM & Async Job Queue
 ![RigLink Workstation GPU and Async Jobs](assets/preview-workstation.png)
 
-### Dual-Pane File Transfer (Direct Streaming, Zero Relay)
+### Dual-Pane File Transfer (Multi-Target Parallel Streaming, Zero Relay)
 ![RigLink Dual-Pane File Transfer](assets/preview-transfer.png)
+
+### Compact Single-Column Settings & Security Policy
+![RigLink Settings and Host Policy](assets/preview-settings.png)
 
 ---
 
@@ -117,10 +120,13 @@ All headless commands remain 100% supported alongside the desktop window:
 
 ---
 
-## 13 MCP Tools
+## 14 MCP Tools (Single-MCP Multi-Workstation Concurrent Control)
+
+Every tool below (except `peers_list`) accepts an optional `target` (`alias` | `host_name` | `device_id`) so your AI Agent can inspect and operate multiple paired workstations concurrently through a single `riglink` MCP entry — omitting `target` routes to the active default workstation, while wildcard broadcasts (`*`/`all`) and ambiguous names are safely rejected.
 
 | Category | Tool | Summary |
 |---|---|---|
+| Multi-Rig | `peers_list` | List all paired workstations in `peers.json` (aliases, active default, short cert fingerprints, endpoints); set `probe=true` to check live online status & RTT concurrently |
 | Host & GPU | `host_info` | CPU/RAM/disks, `user_home`/`desktop_dir`/`base_dir`, NVIDIA GPU VRAM & active CUDA processes (0 MB WDDM folded), and cached Python/Conda (with zero-subprocess Python versions)/venv/uv/Git/Node/FFmpeg discovery |
 | Filesystem | `fs_list` | Compact noise-filtered directory listing (`depth` 1–4, `glob`, `include_hidden`); skips `.git`, `node_modules`, `__pycache__`, `.venv`, `.riglink_bak` by default |
 | Filesystem | `fs_read` | Line-numbered text read (`start_line`/`end_line`) with truncation flags and binary rejection |
@@ -170,7 +176,7 @@ Requires Go 1.22+ (and [Inno Setup 6](https://jrsoftware.org/isinfo.php) if buil
 
 ```powershell
 # Run go vet, full test suite, package Portable + Installer + Coord, and generate SHA256SUMS.txt & release-manifest.json
-.\scripts\build.ps1 -Version v0.1.0
+.\scripts\build.ps1 -Version v0.3.0
 
 # Or run tests / build riglink.exe directly
 go test -count=1 ./...

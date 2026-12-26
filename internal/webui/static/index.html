@@ -20,7 +20,7 @@
         </div>
         <div class="brand-name">
           <span>RigLink</span>
-          <span class="ver" id="sb-version">v0.1.0</span>
+          <span class="ver" id="sb-version">v0.3.0</span>
         </div>
       </div>
 
@@ -28,40 +28,41 @@
       <nav class="nav-rail" aria-label="Main">
         <button class="nav-btn active" data-tab="connect">
           <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-          <span data-i18n="nav_connect">远程连接</span>
+          <span data-i18n="nav_connect">连接</span>
+        </button>
+        <button class="nav-btn" data-tab="devices">
+          <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          <span data-i18n="nav_devices">设备</span>
+          <span class="nav-count" id="nav-peer-count">0/0</span>
         </button>
         <button class="nav-btn" data-tab="workstation">
           <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3"/></svg>
           <span data-i18n="nav_workstation">工作站</span>
-          <span class="nav-count" id="nav-peer-count">0/1</span>
         </button>
         <button class="nav-btn" data-tab="transfer">
           <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 16V4m0 0L3 8m4-4l4 4"/><path d="M17 8v12m0 0l4-4m-4 4l-4-4"/></svg>
-          <span data-i18n="nav_transfer">文件传输</span>
+          <span data-i18n="nav_transfer">传输</span>
           <span class="nav-count hidden" id="nav-tx-count">0</span>
         </button>
         <button class="nav-btn" data-tab="linkcheck">
           <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-          <span data-i18n="nav_linkcheck">链路检测</span>
+          <span data-i18n="nav_linkcheck">链路</span>
         </button>
         <button class="nav-btn" data-tab="security">
           <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-          <span data-i18n="nav_security">安全与权限</span>
+          <span data-i18n="nav_security">设置</span>
         </button>
         <button class="nav-btn" data-tab="mcp">
           <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
-          <span data-i18n="nav_mcp">MCP 接入</span>
+          <span data-i18n="nav_mcp">MCP</span>
         </button>
       </nav>
 
-      <!-- Quick Host Switch, Language & Updates -->
+      <!-- Quick Host Switch & Updates -->
       <div class="topbar-right">
         <button class="host-chip" id="sb-host-toggle" onclick="toggleHostQuick()">
           <span class="dot" id="sb-host-dot"></span>
           <span><span data-i18n="sb_host_prefix">主机：</span><strong id="sb-host-label">未开启</strong></span>
-        </button>
-        <button class="util-btn" id="btn-lang-toggle" onclick="toggleLanguage()" data-i18n-title="sb_lang_title" title="切换为英文界面 / Switch to English">
-          <span data-i18n="sb_lang_btn">EN</span>
         </button>
         <button class="util-btn" id="btn-sb-update" onclick="openUpdatesCard()" data-i18n-title="sb_update_title" title="检查软件更新">
           <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
@@ -74,7 +75,7 @@
     <div class="workspace">
       <div id="toast" class="toast hidden"></div>
 
-      <!-- TAB 1: Workbench Connect (Hero Trusted Workstation + Asymmetric Controller/Host Split) -->
+      <!-- TAB 1: Workbench Connect (Clean Asymmetric Pairing & Local Host) -->
       <section id="tab-connect" class="page active">
         <div id="update-banner" class="update-banner hidden">
           <span id="update-banner-txt"></span>
@@ -86,11 +87,12 @@
 
         <div id="global-warn" class="strip-warn hidden"></div>
 
-        <!-- Top Strip: Active Trusted Workstation + Multi-Workstation Switcher -->
-        <div id="saved-peer-strip" class="peer-hero-bar">
-          <div class="empty-inline" data-i18n="empty_saved_peers">暂未配对工作站，在下方粘贴连接口令即可一键接入。</div>
-        </div>
-        <div id="peers-book-bar" class="peers-book-bar hidden"></div>
+        <header class="page-head">
+          <div>
+            <h1 data-i18n="connect_title">远程连接</h1>
+            <p class="sub" data-i18n="connect_page_sub">配对新的受控工作站，或将本机开启为算力主机</p>
+          </div>
+        </header>
 
         <!-- Asymmetric Workbench Grid: Left Controller Connect (Primary) + Right Local Host Panel -->
         <div class="workbench-grid">
@@ -205,7 +207,33 @@
         <div id="pair-feedback" class="card compact-card mt-14 hidden"></div>
       </section>
 
-      <!-- TAB 2: Workstation & GPU -->
+      <!-- TAB 2: Devices Book (Click-to-Enable/Disable Multi-Workstation Control) -->
+      <section id="tab-devices" class="page">
+        <header class="page-head">
+          <div>
+            <h1 data-i18n="dev_title">设备列表</h1>
+            <p class="sub" data-i18n="dev_sub">集中管理已配对工作站，点按开关即可启用或停用连接（同步控制 MCP 访问权限）</p>
+          </div>
+          <button class="btn-primary btn-sm" onclick="openAddDevice()" data-i18n="btn_add_device">+ 添加受控设备</button>
+        </header>
+
+        <div class="dev-toolbar">
+          <div class="dev-search-wrap">
+            <svg class="ico-sm dev-search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="dev-search" class="input input-sm dev-search-input" type="search" oninput="onDevSearch(this.value)" data-i18n-placeholder="dev_search_ph" placeholder="搜索备注名 / 主机名 / 设备 ID / IP…" />
+          </div>
+          <div class="seg-tabs" role="tablist">
+            <button class="seg-tab active" data-devfilter="all" onclick="setDevFilter('all')" data-i18n="dev_filter_all">全部</button>
+            <button class="seg-tab" data-devfilter="enabled" onclick="setDevFilter('enabled')" data-i18n="dev_filter_enabled">已启用</button>
+            <button class="seg-tab" data-devfilter="online" onclick="setDevFilter('online')" data-i18n="dev_filter_online">在线</button>
+          </div>
+          <button class="btn-outline btn-sm" id="btn-dev-refresh" onclick="probeAllPeers(false)" data-i18n="btn_dev_refresh">刷新在线状态</button>
+        </div>
+
+        <div id="dev-grid" class="dev-grid mt-12"></div>
+      </section>
+
+      <!-- TAB 3: Workstation & GPU -->
       <section id="tab-workstation" class="page">
         <header class="page-head">
           <div>
@@ -213,6 +241,7 @@
             <p class="sub" id="ws-subtitle" data-i18n="ws_subtitle_default">实时显存、硬件与异步任务调度</p>
           </div>
           <div class="row-gap">
+            <select id="ws-target-select" class="input input-sm target-select hidden" onchange="onWSTargetChange(this.value)"></select>
             <button class="btn-outline btn-sm" onclick="refreshWorkstation(true)" data-i18n="btn_rescan_envs">重扫环境</button>
             <button class="btn-primary btn-sm" onclick="refreshWorkstation(false); refreshJobs();" data-i18n="btn_refresh">刷新</button>
           </div>
@@ -363,6 +392,7 @@
               </button>
               <div class="tx-host-title">
                 <span class="tag tag-green" data-i18n="tx_remote">远端</span>
+                <select id="tx-remote-target" class="input input-xs target-select hidden" onchange="onTxTargetChange(this.value)"></select>
                 <span class="tx-name truncate" id="tx-remote-name">未连接</span>
               </div>
             </div>
@@ -441,9 +471,10 @@
             <p class="sub" data-i18n="lc_sub">多轮延迟与丢包测试 · TLS 指纹与代理/TUN 冲突排查</p>
           </div>
           <div class="row-gap">
+            <select id="lc-target-select" class="input input-sm target-select hidden" onchange="onLCTargetChange(this.value)"></select>
             <button class="btn-outline btn-sm" onclick="runLinkCheck(false)" data-i18n="btn_lc_quick">快速检测</button>
             <button class="btn-accent btn-sm" id="btn-lc-speed" onclick="runLinkSpeedTest()" data-i18n="btn_lc_speed">双向测速</button>
-            <button class="btn-primary btn-sm" onclick="runLinkCheck(true)" data-i18n="btn_lc_smoke">检测 + 冒烟测试</button>
+            <button class="btn-primary btn-sm" onclick="runLinkCheck(true)" data-i18n="btn_lc_smoke" data-i18n-title="btn_lc_smoke_title" title="检测延迟/丢包、TLS 指纹，并执行只读命令与任务队列自检">全面检测</button>
           </div>
         </header>
 
@@ -454,23 +485,98 @@
         </div>
       </section>
 
-      <!-- TAB 5: Security, Host Config & Software Updates -->
+      <!-- TAB 5: Security, Preferences & Software Updates (Compact Single-Column) -->
       <section id="tab-security" class="page">
-        <header class="page-head">
+        <header class="page-head settings-head">
           <div>
-            <h1 data-i18n="sec_title">安全与权限</h1>
-            <p class="sub" data-i18n="sec_sub">本机主机端配置（config.json）、已授权设备与软件更新</p>
+            <h1 data-i18n="sec_title">安全与设置</h1>
+            <p class="sub" data-i18n="sec_sub">桌面偏好改完即时生效；本机主机安全策略保存后生效</p>
           </div>
-          <button class="btn-primary btn-sm" onclick="saveHostConfig(true)" data-i18n="btn_save_apply">保存并生效</button>
         </header>
 
-        <div class="dual-grid">
+        <div class="settings-stack">
+          <!-- Card 1: Version & Auto-Update -->
+          <div class="card compact-card" id="sec-updates-card">
+            <div class="card-top">
+              <div class="card-title-row">
+                <h2 data-i18n="upd_card_title">版本维护与自动更新</h2>
+                <span class="tag tag-sky" id="upd-install-kind">绿色便携版</span>
+              </div>
+            </div>
+            <div class="upd-hero-row mt-10">
+              <div class="upd-hero-left">
+                <span class="upd-ver-lbl" data-i18n="upd_cur_lbl">当前客户端版本：</span>
+                <strong class="mono upd-ver-val" id="upd-cur-ver">v0.3.0</strong>
+                <span class="upd-sep">·</span>
+                <span class="upd-status-txt" id="upd-status-txt"></span>
+              </div>
+              <div class="row-gap upd-hero-actions">
+                <a class="btn-outline btn-xs link-btn" id="upd-notes-link" target="_blank" rel="noopener" data-i18n="btn_release_notes">查看版本说明</a>
+                <button class="btn-primary btn-xs" id="btn-upd-check" onclick="checkForUpdates(false)" data-i18n="btn_check_update">立即检查更新</button>
+                <button class="btn-accent btn-xs hidden" id="btn-upd-apply" onclick="applyUpdate()" data-i18n="btn_download_update">下载并更新</button>
+                <button class="btn-primary btn-xs hidden" id="btn-upd-relaunch" onclick="relaunchApp()" data-i18n="btn_relaunch">立即重启生效</button>
+              </div>
+            </div>
+            <div class="bar-track mt-8 hidden" id="upd-progress-wrap"><div class="bar-fill" id="upd-progress-bar" style="width:0%"></div></div>
+            <div class="sw-divider"></div>
+            <label class="sw-row">
+              <span class="sw"><input id="pref-auto-update" type="checkbox" onchange="saveAutoUpdatePref(this.checked)" /><span class="sw-track"></span></span>
+              <span class="sw-text" data-i18n="upd_auto_check">启动时自动检查 GitHub Releases 更新（SHA-256 校验，不限流）</span>
+            </label>
+          </div>
+
+          <!-- Card 2: Interface Language -->
           <div class="card compact-card">
-            <div class="card-top"><h2 data-i18n="sec_policy_title">文件边界与执行策略</h2></div>
-            <div class="grid-2-tight mt-8">
+            <div class="card-top">
+              <h2 data-i18n="pref_lang_card_title">界面语言</h2>
+            </div>
+            <div class="inline-pref-row mt-10">
+              <label class="inline-pref-lbl" for="pref-language" data-i18n="pref_lang_lbl">显示语言：</label>
+              <select id="pref-language" class="input input-sm pref-select" onchange="saveLanguagePref(this.value)">
+                <option value="auto" data-i18n="pref_lang_auto">跟随系统</option>
+                <option value="zh-CN">简体中文</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Card 3: Startup, Auto-Host & System Tray -->
+          <div class="card compact-card">
+            <div class="card-top">
+              <h2 data-i18n="pref_startup_card_title">启动与自动被控</h2>
+            </div>
+            <div class="sw-list mt-10">
+              <label class="sw-row" id="pref-launch-login-wrap">
+                <span class="sw"><input id="pref-launch-login" type="checkbox" onchange="saveLaunchAtLoginPref(this.checked)" /><span class="sw-track"></span></span>
+                <span class="sw-text" data-i18n="pref_launch_login">开机自动启动 RigLink（随 Windows 登录静默入托盘，无需管理员权限）</span>
+              </label>
+              <label class="sw-row">
+                <span class="sw"><input id="pref-autostart-host" type="checkbox" onchange="saveAutoStartHostPref(this.checked)" /><span class="sw-track"></span></span>
+                <span class="sw-text" data-i18n="pref_autostart_host">启动后自动开启本机主机服务（允许已配对设备与 AI 直接连接本机）</span>
+              </label>
+              <div class="sw-divider"></div>
+              <label class="sw-row">
+                <span class="sw"><input id="pref-close-tray" type="checkbox" onchange="saveCloseActionPref(this.checked ? 'tray' : 'exit')" /><span class="sw-track"></span></span>
+                <span class="sw-text" data-i18n="pref_close_tray_sw">关闭主窗口时最小化到系统托盘（不退出程序）</span>
+              </label>
+            </div>
+            <p class="card-foot" data-i18n="pref_close_hint">关闭「最小化到系统托盘」后，点击窗口右上角（×）将直接退出程序并停止本机主机服务。</p>
+          </div>
+
+          <!-- Card 4: Host Filesystem Boundary & Execution Policy -->
+          <div class="card compact-card">
+            <div class="card-top">
+              <div class="card-title-row">
+                <h2 data-i18n="sec_policy_title">主机权限与执行策略</h2>
+                <span class="tag tag-muted mono">config.json</span>
+              </div>
+              <button class="btn-primary btn-xs" onclick="saveHostConfig(true)" data-i18n="btn_save_apply">保存并生效</button>
+            </div>
+
+            <div class="grid-2-tight mt-10">
               <div>
                 <div class="field-lbl" data-i18n="sec_access_mode">访问模式</div>
-                <select id="cfg-access-mode" class="input input-sm">
+                <select id="cfg-access-mode" class="input input-sm" onchange="syncRootsVisibility()">
                   <option value="scoped" data-i18n="opt_mode_scoped">scoped（限定根目录）</option>
                   <option value="full_host" data-i18n="opt_mode_full">full_host（全盘非系统目录）</option>
                 </select>
@@ -484,9 +590,11 @@
               </div>
             </div>
 
-            <div class="field-lbl mt-10" data-i18n="sec_roots_lbl">允许访问的根目录（scoped 模式，每行一条，默认为空）</div>
-            <textarea id="cfg-roots" class="input mono" rows="2" data-i18n-placeholder="sec_roots_ph" placeholder="默认为空；请按需填入允许 AI 读写的目录路径（每行一条）"></textarea>
-            <div id="cfg-roots-chips" class="chip-wrap mt-6"></div>
+            <div id="cfg-roots-wrap" class="mt-10">
+              <div class="field-lbl" data-i18n="sec_roots_lbl">允许访问的根目录（scoped 模式，每行一条，默认为空）</div>
+              <textarea id="cfg-roots" class="input mono" rows="2" data-i18n-placeholder="sec_roots_ph" placeholder="默认为空；请按需填入允许 AI 读写的目录路径（每行一条）"></textarea>
+              <div id="cfg-roots-chips" class="chip-wrap mt-6"></div>
+            </div>
 
             <div class="grid-3-tight mt-10">
               <div>
@@ -503,9 +611,15 @@
               </div>
             </div>
 
-            <div class="check-row mt-10">
-              <label class="chk"><input id="cfg-enable-shell" type="checkbox" /> <span data-i18n="sec_enable_shell">启用远程 Shell</span></label>
-              <label class="chk"><input id="cfg-p2p" type="checkbox" /> <span data-i18n="sec_enable_p2p">启用 P2P 打洞</span></label>
+            <div class="sw-inline-pair mt-10">
+              <label class="sw-row">
+                <span class="sw"><input id="cfg-enable-shell" type="checkbox" /><span class="sw-track"></span></span>
+                <span class="sw-text" data-i18n="sec_enable_shell">启用远程 Shell</span>
+              </label>
+              <label class="sw-row">
+                <span class="sw"><input id="cfg-p2p" type="checkbox" /><span class="sw-track"></span></span>
+                <span class="sw-text" data-i18n="sec_enable_p2p">启用 P2P 打洞</span>
+              </label>
             </div>
 
             <details class="mini-details mt-10">
@@ -520,71 +634,42 @@
             <p class="card-foot mt-10" data-i18n="sec_shell_hint">提示：Shell 命令受当前 Windows 账户权限约束，如需严格隔离个人文件请用独立标准账户运行。</p>
           </div>
 
-          <div class="stack-gap">
-            <div class="card compact-card">
-              <div class="card-top">
-                <h2 data-i18n="sec_devices_title">已配对设备（devices.json）</h2>
-                <span class="tag tag-muted" id="sec-dev-count">0</span>
+          <!-- Card 5: Paired Clients -->
+          <div class="card compact-card">
+            <div class="card-top">
+              <div class="card-title-row">
+                <h2 data-i18n="sec_devices_title">已配对设备</h2>
+                <span class="tag tag-muted mono">devices.json</span>
               </div>
-              <div id="sec-devices-list" class="list-stack mt-8">
-                <div class="empty-inline" data-i18n="sec_devices_empty">暂无已授权客户端</div>
+              <span class="tag tag-muted" id="sec-dev-count">0</span>
+            </div>
+            <div id="sec-devices-list" class="list-stack mt-8">
+              <div class="empty-inline" data-i18n="sec_devices_empty">暂无已授权客户端</div>
+            </div>
+          </div>
+
+          <!-- Card 6: Unified Audit & Runtime Logs -->
+          <div class="card compact-card">
+            <div class="card-top">
+              <div class="seg-tabs" role="tablist">
+                <button class="seg-tab active" data-logtab="audit" onclick="switchSecLogTab('audit')" data-i18n="sec_audit_title">主机安全审计日志</button>
+                <button class="seg-tab" data-logtab="runtime" onclick="switchSecLogTab('runtime')" data-i18n="sec_logs_title">运行日志</button>
+              </div>
+              <div id="sec-audit-actions" class="row-gap">
+                <button class="btn-outline btn-xs" onclick="refreshAuditLogs()" data-i18n="btn_refresh">刷新</button>
+                <button class="btn-ghost btn-xs" onclick="clearAuditLogs()" data-i18n="btn_clear_audit">清空</button>
+              </div>
+              <div id="sec-runtime-actions" class="row-gap hidden">
+                <button class="btn-outline btn-xs" onclick="copyFirewallCmd()" data-i18n="btn_copy_fw">复制防火墙命令</button>
               </div>
             </div>
-
-            <!-- Desktop Behavior, Autostart & Software Updates -->
-            <div class="card compact-card" id="sec-updates-card">
-              <div class="card-top">
-                <div class="card-title-row">
-                  <h2 data-i18n="upd_card_title">桌面偏好与软件更新</h2>
-                  <span class="tag tag-sky" id="upd-install-kind">绿色便携版</span>
-                </div>
-                <span class="mono muted-inline" id="upd-cur-ver">v0.2.0</span>
-              </div>
-
-              <div class="pref-grid mt-10">
-                <div>
-                  <div class="field-lbl" data-i18n="pref_close_lbl">点击关闭按钮（×）时</div>
-                  <select id="pref-close-action" class="input input-sm" onchange="saveCloseActionPref(this.value)">
-                    <option value="tray" data-i18n="pref_close_tray">最小化到系统托盘（保持后台运行）</option>
-                    <option value="exit" data-i18n="pref_close_exit">直接关闭程序</option>
-                  </select>
-                </div>
-              </div>
-              <div class="check-row mt-8" style="flex-wrap:wrap;gap:12px">
-                <label class="chk" id="pref-autostart-wrap"><input id="pref-autostart-host" type="checkbox" onchange="saveAutoStartPref(this.checked)" /> <span data-i18n="pref_autostart_host">开机自动启动并静默开启主机被控</span></label>
-                <label class="chk"><input id="pref-auto-update" type="checkbox" onchange="saveAutoUpdatePref(this.checked)" /> <span data-i18n="upd_auto_check">启动时自动检查 GitHub Releases 更新</span></label>
-              </div>
-
-              <div class="upd-divider"></div>
-              <div class="upd-status-txt" id="upd-status-txt"></div>
-              <div class="bar-track mt-8 hidden" id="upd-progress-wrap"><div class="bar-fill" id="upd-progress-bar" style="width:0%"></div></div>
-              <div class="row-gap mt-8" style="flex-wrap:wrap">
-                <button class="btn-outline btn-xs" id="btn-upd-check" onclick="checkForUpdates(false)" data-i18n="btn_check_update">检查更新</button>
-                <button class="btn-accent btn-xs hidden" id="btn-upd-apply" onclick="applyUpdate()" data-i18n="btn_download_update">下载并更新</button>
-                <button class="btn-primary btn-xs hidden" id="btn-upd-relaunch" onclick="relaunchApp()" data-i18n="btn_relaunch">立即重启生效</button>
-                <a class="upd-link hidden" id="upd-notes-link" target="_blank" rel="noopener" data-i18n="btn_release_notes">更新说明</a>
-              </div>
-            </div>
-
-            <div class="card compact-card">
-              <div class="card-top">
-                <h2 data-i18n="sec_audit_title">主机安全审计日志</h2>
-                <div class="row-gap">
-                  <button class="btn-outline btn-xs" onclick="refreshAuditLogs()" data-i18n="btn_refresh">刷新</button>
-                  <button class="btn-ghost btn-xs" onclick="clearAuditLogs()" data-i18n="btn_clear_audit">清空</button>
-                </div>
-              </div>
-              <div id="sec-audit-list" class="audit-list mt-8">
+            <div id="sec-panel-audit" class="mt-8">
+              <div id="sec-audit-list" class="audit-list">
                 <div class="empty-inline" data-i18n="sec_audit_empty">暂无审计记录</div>
               </div>
             </div>
-
-            <div class="card compact-card">
-              <div class="card-top">
-                <h2 data-i18n="sec_logs_title">运行日志</h2>
-                <button class="btn-outline btn-xs" onclick="copyFirewallCmd()" data-i18n="btn_copy_fw">复制防火墙命令</button>
-              </div>
-              <pre id="sec-host-logs" class="code-light compact-pre mt-8">主机未开启</pre>
+            <div id="sec-panel-runtime" class="mt-8 hidden">
+              <pre id="sec-host-logs" class="code-light compact-pre">主机未开启</pre>
             </div>
           </div>
         </div>
@@ -612,8 +697,9 @@
         </div>
 
         <div class="card compact-card mt-14">
-          <div class="card-top"><h2 data-i18n="mcp_tools_title">13 个可用 MCP 工具</h2></div>
+          <div class="card-top"><h2 data-i18n="mcp_tools_title">14 个可用 MCP 工具</h2></div>
           <div class="tool-pills mt-8">
+            <div class="tool-pill"><b>peers_list</b><span data-i18n="tool_peers_list">多机清单 · 探活</span></div>
             <div class="tool-pill"><b>host_info</b><span data-i18n="tool_host_info">硬件 · 显存 · 环境</span></div>
             <div class="tool-pill"><b>fs_list</b><span data-i18n="tool_fs_list">过滤噪音列目录</span></div>
             <div class="tool-pill"><b>fs_read</b><span data-i18n="tool_fs_read">带行号读文本</span></div>

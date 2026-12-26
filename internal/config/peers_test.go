@@ -73,17 +73,165 @@ func TestPeersBookMigrationSwitchRenameRemoveAndPrefs(t *testing.T) {
 		t.Fatalf("unexpected book after remove/rename: %+v", book)
 	}
 
-	// 4. UIPrefs close_action, autostart_host, and transfer_conflict persistence.
+	// 4. UIPrefs close_action, launch_at_login, autostart_host, language=auto, and transfer_conflict persistence.
 	prefsPath := filepath.Join(dir, "ui-prefs.json")
 	prefs := DefaultUIPrefs()
+	prefs.Language = "auto"
 	prefs.CloseAction = CloseActionExit
+	prefs.LaunchAtLogin = true
 	prefs.AutoStartHost = true
 	prefs.TransferConflict = ConflictRename
 	if err := SaveUIPrefs(prefsPath, prefs); err != nil {
 		t.Fatal(err)
 	}
 	loadedPrefs := LoadUIPrefs(prefsPath)
-	if loadedPrefs.CloseAction != CloseActionExit || !loadedPrefs.AutoStartHost || loadedPrefs.TransferConflict != ConflictRename {
+	if loadedPrefs.Language != "auto" || loadedPrefs.CloseAction != CloseActionExit || !loadedPrefs.LaunchAtLogin || !loadedPrefs.AutoStartHost || loadedPrefs.TransferConflict != ConflictRename {
 		t.Fatalf("prefs mismatch: %+v", loadedPrefs)
 	}
+
+	// 5. Legacy v0.2.x ui-prefs.json with autostart_host=true (no launch_at_login field) migrates cleanly.
+	legacyPrefsPath := filepath.Join(dir, "legacy-prefs.json")
+	if err := WriteJSONAtomic(legacyPrefsPath, map[string]any{
+		"language":       "zh-CN",
+		"autostart_host": true,
+		"close_action":   "tray",
+	}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	migrated := LoadUIPrefs(legacyPrefsPath)
+	if !migrated.LaunchAtLogin || !migrated.AutoStartHost {
+		t.Fatalf("expected legacy autostart_host=true to migrate LaunchAtLogin=true, got %+v", migrated)
+	}
+}
+
+func TestPeersBookResolveTargetSafety(t *testing.T) {
+	emptyBook := PeersBook{}
+	if _, err := emptyBook.ResolveTarget(""); err == nil {
+		t.Fatal("expected error resolving empty peers book")
+	}
+
+	book := PeersBook{
+		ActiveID: "rig-lab4070",
+		Peers: []PeerEntry{
+			{ID: "rig-lab4070", DeviceID: "rig-lab4070", HostName: "LAB-4070TI", Alias: "Lab GPU"},
+			{ID: "rig-home4090", DeviceID: "rig-home4090", HostName: "HOME-4090", Alias: "Home Rig"},
+			{ID: "rig-lab2", DeviceID: "rig-lab2", HostName: "SHARED-HOST", Alias: "Duplicate"},
+			{ID: "rig-lab3", DeviceID: "rig-lab3", HostName: "SHARED-HOST", Alias: "Duplicate"},
+		},
+	}
+
+	// Empty target -> active peer
+	got, err := book.ResolveTarget("")
+	if err != nil || got.DeviceID != "rig-lab4070" {
+		t.Fatalf("empty target expected rig-lab4070, got %+v err=%v", got, err)
+	}
+
+	// Case-insensitive DeviceID match
+	got, err = book.ResolveTarget("RIG-HOME4090")
+	if err != nil || got.DeviceID != "rig-home4090" {
+		t.Fatalf("device_id lookup failed: %+v err=%v", got, err)
+	}
+
+	// Case-insensitive unique Alias match
+	got, err = book.ResolveTarget("lab gpu")
+	if err != nil || got.DeviceID != "rig-lab4070" {
+		t.Fatalf("alias lookup failed: %+v err=%v", got, err)
+	}
+
+	// Case-insensitive unique HostName match
+	got, err = book.ResolveTarget("home-4090")
+	if err != nil || got.DeviceID != "rig-home4090" {
+		t.Fatalf("hostname lookup failed: %+v err=%v", got, err)
+	}
+
+	// Wildcard / broadcast targets MUST be refused
+	for _, bad := range []string{"*", "all", "ALL", " All "} {
+		if _, err := book.ResolveTarget(bad); err == nil {
+			t.Fatalf("expected wildcard target %q to be rejected", bad)
+		}
+	}
+
+	// Ambiguous Alias MUST be refused with both DeviceIDs listed
+	if _, err := book.ResolveTarget("Duplicate"); err == nil {
+		t.Fatal("expected duplicate alias to fail")
+	} else if !containsAll(err.Error(), "ambiguous", "rig-lab2", "rig-lab3") {
+		t.Fatalf("unexpected ambiguous alias error: %v", err)
+	}
+
+	// Ambiguous HostName MUST be refused with both DeviceIDs listed
+	if _, err := book.ResolveTarget("SHARED-HOST"); err == nil {
+		t.Fatal("expected duplicate hostname to fail")
+	} else if !containsAll(err.Error(), "ambiguous", "rig-lab2", "rig-lab3") {
+		t.Fatalf("unexpected ambiguous hostname error: %v", err)
+	}
+
+	// Unknown target returns helpful available list
+	if _, err := book.ResolveTarget("nonexistent"); err == nil {
+		t.Fatal("expected unknown target to fail")
+	} else if !containsAll(err.Error(), "not found", "rig-lab4070", "rig-home4090") {
+		t.Fatalf("unexpected unknown target error: %v", err)
+	}
+
+	// Disabling a workstation blocks BOTH explicit target and default fallback cleanly,
+	// shifting ActiveID to the next enabled workstation without deleting credentials.
+	if _, err := book.SetEnabled("rig-lab4070", false); err != nil {
+		t.Fatal(err)
+	}
+	if book.ActiveID != "rig-home4090" {
+		t.Fatalf("expected ActiveID to shift to rig-home4090 after disabling active peer, got %q", book.ActiveID)
+	}
+	if _, err := book.ResolveTarget("lab gpu"); err == nil || !containsAll(err.Error(), "disabled", "rig-lab4070") {
+		t.Fatalf("expected disabled target to be blocked, got err=%v", err)
+	}
+	if got, err := book.ResolveTarget(""); err != nil || got.DeviceID != "rig-home4090" {
+		t.Fatalf("expected default target to resolve to next enabled peer rig-home4090, got %+v err=%v", got, err)
+	}
+	// Re-enabling restores access immediately.
+	if _, err := book.SetEnabled("rig-lab4070", true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := book.ResolveTarget("lab gpu"); err != nil || got.DeviceID != "rig-lab4070" {
+		t.Fatalf("expected re-enabled target to succeed, got %+v err=%v", got, err)
+	}
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if !containsFold(s, sub) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsFold(s, sub string) bool {
+	if len(sub) == 0 {
+		return true
+	}
+	ls := make([]byte, len(s))
+	for i := range s {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		ls[i] = c
+	}
+	lsub := make([]byte, len(sub))
+	for i := range sub {
+		c := sub[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		lsub[i] = c
+	}
+	return stringContains(string(ls), string(lsub))
+}
+
+func stringContains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
 }

@@ -43,13 +43,12 @@ type Server struct {
 	layout    paths.Layout
 	exePath   string
 	uiToken   string
+	pool      *client.Pool
 	transfers *transferManager
 	updates   *updateManager
 
 	mu          sync.Mutex
 	hostRuntime *server.Runtime
-	cachedCli   *client.Client
-	cachedPeer  string
 }
 
 // NewServer creates a local Web Console server anchored to layout.
@@ -62,6 +61,7 @@ func NewServer(layout paths.Layout, exePath string) (*Server, error) {
 		layout:  layout,
 		exePath: exePath,
 		uiToken: hex.EncodeToString(b[:]),
+		pool:    client.NewPool(layout.PeersFile(), layout.PeerFile()),
 	}
 	s.transfers = newTransferManager(s)
 	s.updates = newUpdateManager(s)
@@ -227,6 +227,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/ui/api/peer", s.requireUIAuth(s.handlePeer))
 	mux.HandleFunc("/ui/api/peers", s.requireUIAuth(s.handlePeersList))
 	mux.HandleFunc("/ui/api/peers/activate", s.requireUIAuth(s.handlePeersActivate))
+	mux.HandleFunc("/ui/api/peers/toggle", s.requireUIAuth(s.handlePeersToggle))
 	mux.HandleFunc("/ui/api/peers/rename", s.requireUIAuth(s.handlePeersRename))
 	mux.HandleFunc("/ui/api/peers/remove", s.requireUIAuth(s.handlePeersRemove))
 	mux.HandleFunc("/ui/api/peers/probe-all", s.requireUIAuth(s.handlePeersProbeAll))
@@ -742,7 +743,8 @@ func publicPeerList(book config.PeersBook) []map[string]any {
 			"cert_short":  security.ShortFingerprint(p.CertSHA256),
 			"paired_at":   p.PairedAt,
 			"last_seen":   p.LastSeenAt,
-			"active":      p.ID == book.ActiveID,
+			"enabled":     p.IsEnabled(),
+			"active":      p.IsEnabled() && p.ID == book.ActiveID,
 		})
 	}
 	return out
@@ -778,6 +780,39 @@ func (s *Server) handlePeersActivate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := book.SetActive(req.ID); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := config.SavePeersBook(s.layout.PeersFile(), s.layout.PeerFile(), book); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.invalidateCachedClient()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_peer_id": book.ActiveID,
+		"peers":          publicPeerList(book),
+	})
+}
+
+func (s *Server) handlePeersToggle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
+		return
+	}
+	var req struct {
+		ID      string `json:"id"`
+		Enabled bool   `json:"enabled"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	book, err := config.LoadPeersBook(s.layout.PeersFile(), s.layout.PeerFile())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	if _, err := book.SetEnabled(req.ID, req.Enabled); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
@@ -860,6 +895,7 @@ func (s *Server) handlePeersProbeAll(w http.ResponseWriter, r *http.Request) {
 	book, _ := config.LoadPeersBook(s.layout.PeersFile(), s.layout.PeerFile())
 	type statusItem struct {
 		ID       string  `json:"id"`
+		Enabled  bool    `json:"enabled"`
 		Online   bool    `json:"online"`
 		RTTMS    float64 `json:"rtt_ms,omitempty"`
 		Endpoint string  `json:"endpoint,omitempty"`
@@ -869,13 +905,17 @@ func (s *Server) handlePeersProbeAll(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	var wg sync.WaitGroup
 	for i, p := range book.Peers {
+		if p.Disabled {
+			out[i] = statusItem{ID: p.ID, Enabled: false, Online: false}
+			continue
+		}
 		wg.Add(1)
 		go func(idx int, entry config.PeerEntry) {
 			defer wg.Done()
 			conn := transport.NewConnector(entry.ToPeerConfig())
 			conn.ProbeWait = 1200 * time.Millisecond
 			rt, err := conn.Resolve(ctx, 1)
-			item := statusItem{ID: entry.ID}
+			item := statusItem{ID: entry.ID, Enabled: true}
 			if err == nil {
 				item.Online = true
 				item.RTTMS = rt.AvgRTTMS
@@ -893,7 +933,12 @@ func (s *Server) handleLinkSpeedTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	cli, err := s.getRemoteClient()
+	var req struct {
+		Target string `json:"target"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req)
+
+	cli, entry, err := s.getRemoteClientFor(req.Target)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -905,7 +950,24 @@ func (s *Server) handleLinkSpeedTest(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"target_id":              entry.ID,
+		"target_name":            entry.DisplayName(),
+		"download_bytes_per_sec": res.DownloadBytesPerSec,
+		"upload_bytes_per_sec":   res.UploadBytesPerSec,
+		"download_bytes":         res.DownloadBytes,
+		"upload_bytes":           res.UploadBytes,
+		"download_ms":            res.DownloadMS,
+		"upload_ms":              res.UploadMS,
+		"rtt_min_ms":             res.RTTMinMS,
+		"rtt_avg_ms":             res.RTTAvgMS,
+		"rtt_p95_ms":             res.RTTP95MS,
+		"jitter_ms":              res.JitterMS,
+		"loss_pct":               res.LossPct,
+		"path_type":              res.PathType,
+		"endpoint":               res.Endpoint,
+		"duration_ms":            res.DurationMS,
+	})
 }
 
 func (s *Server) handleLinkCheck(w http.ResponseWriter, r *http.Request) {
@@ -914,15 +976,22 @@ func (s *Server) handleLinkCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Smoke bool `json:"smoke"`
+		Smoke  bool   `json:"smoke"`
+		Target string `json:"target"`
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req)
 
-	peer, err := config.LoadPeerConfig(s.layout.PeerFile())
+	book, err := s.pool.Book()
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	entry, err := book.ResolveTarget(req.Target)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "尚未配对主机（未找到 peer.json），请先在“配对与连接”页完成配对。"})
 		return
 	}
+	peer := entry.ToPeerConfig()
 
 	cli, err := client.New(peer)
 	if err != nil {
@@ -940,16 +1009,18 @@ func (s *Server) handleLinkCheck(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := map[string]any{
-		"host_name":       peer.HostName,
-		"device_id":       peer.DeviceID,
-		"cert_short":      security.ShortFingerprint(peer.CertSHA256),
-		"local_ips":       localIPs,
-		"route":           route,
-		"connect_error":   errStr(connErr),
-		"tls_verified":    false,
-		"auth_ok":         false,
-		"subnet_warning":  subnetWarn,
-		"ai_diag_prompt":  buildAIDiagPrompt(peer, localIPs, route, connErr),
+		"target_id":      entry.ID,
+		"target_name":    entry.DisplayName(),
+		"host_name":      peer.HostName,
+		"device_id":      peer.DeviceID,
+		"cert_short":     security.ShortFingerprint(peer.CertSHA256),
+		"local_ips":      localIPs,
+		"route":          route,
+		"connect_error":  errStr(connErr),
+		"tls_verified":   false,
+		"auth_ok":        false,
+		"subnet_warning": subnetWarn,
+		"ai_diag_prompt": buildAIDiagPrompt(peer, localIPs, route, connErr),
 	}
 
 	if connErr == nil {
@@ -976,42 +1047,27 @@ func (s *Server) handleLinkCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getRemoteClient() (*client.Client, error) {
-	peer, err := config.LoadPeerConfig(s.layout.PeerFile())
-	if err != nil {
-		return nil, errors.New("尚未配对远端主机，请先完成配对")
-	}
-	sig := peer.DeviceID + "|" + peer.CertSHA256 + "|" + strings.Join(peer.Endpoints, ",") + "|" + peer.CoordURL + "|" + peer.RelayURL
+	cli, _, err := s.getRemoteClientFor("")
+	return cli, err
+}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cachedCli != nil && s.cachedPeer == sig {
-		return s.cachedCli, nil
-	}
-	cli, err := client.New(peer)
+func (s *Server) getRemoteClientFor(target string) (*client.Client, config.PeerEntry, error) {
+	cli, entry, _, err := s.pool.ClientFor(target)
 	if err != nil {
-		return nil, err
+		return nil, config.PeerEntry{}, err
 	}
-	peerID := peer.DeviceID
-	cli.SetOnEndpointsUpdated(func(endpoints []string) {
-		book, bErr := config.LoadPeersBook(s.layout.PeersFile(), s.layout.PeerFile())
-		if bErr == nil && book.UpdateEndpoints(peerID, endpoints) {
-			_ = config.SavePeersBook(s.layout.PeersFile(), s.layout.PeerFile(), book)
-		}
-	})
-	s.cachedCli = cli
-	s.cachedPeer = sig
-	return cli, nil
+	return cli, entry, nil
 }
 
 func (s *Server) invalidateCachedClient() {
-	s.mu.Lock()
-	s.cachedCli = nil
-	s.cachedPeer = ""
-	s.mu.Unlock()
+	if s.pool != nil {
+		s.pool.Invalidate()
+	}
 }
 
 func (s *Server) handleRemoteHostInfo(w http.ResponseWriter, r *http.Request) {
-	cli, err := s.getRemoteClient()
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	cli, entry, err := s.getRemoteClientFor(target)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -1025,13 +1081,16 @@ func (s *Server) handleRemoteHostInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"route":     cli.Route(),
-		"host_info": info,
+		"target_id":   entry.ID,
+		"target_name": entry.DisplayName(),
+		"route":       cli.Route(),
+		"host_info":   info,
 	})
 }
 
 func (s *Server) handleRemoteJobs(w http.ResponseWriter, r *http.Request) {
-	cli, err := s.getRemoteClient()
+	target := strings.TrimSpace(r.URL.Query().Get("target"))
+	cli, _, err := s.getRemoteClientFor(target)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -1051,19 +1110,22 @@ func (s *Server) handleRemoteJobStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	cli, err := s.getRemoteClient()
+	var payload struct {
+		Target string `json:"target"`
+		protocol.JobStartRequest
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	cli, _, err := s.getRemoteClientFor(payload.Target)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	var req protocol.JobStartRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	meta, err := cli.JobStart(ctx, req)
+	meta, err := cli.JobStart(ctx, payload.JobStartRequest)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return
@@ -1072,12 +1134,12 @@ func (s *Server) handleRemoteJobStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRemoteJobLogs(w http.ResponseWriter, r *http.Request) {
-	cli, err := s.getRemoteClient()
+	q := r.URL.Query()
+	cli, _, err := s.getRemoteClientFor(strings.TrimSpace(q.Get("target")))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	q := r.URL.Query()
 	req := protocol.JobLogsRequest{
 		JobID: strings.TrimSpace(q.Get("job_id")),
 		Mode:  strings.TrimSpace(q.Get("mode")),
@@ -1106,16 +1168,17 @@ func (s *Server) handleRemoteJobKill(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	cli, err := s.getRemoteClient()
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-		return
-	}
 	var req struct {
-		JobID string `json:"job_id"`
+		Target string `json:"target"`
+		JobID  string `json:"job_id"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	cli, _, err := s.getRemoteClientFor(req.Target)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
@@ -1133,19 +1196,22 @@ func (s *Server) handleRemoteExec(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
-	cli, err := s.getRemoteClient()
+	var payload struct {
+		Target string `json:"target"`
+		protocol.ExecCmdRequest
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&payload); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	cli, _, err := s.getRemoteClientFor(payload.Target)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	var req protocol.ExecCmdRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
-		return
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 130*time.Second)
 	defer cancel()
-	resp, err := cli.ExecCmd(ctx, req)
+	resp, err := cli.ExecCmd(ctx, payload.ExecCmdRequest)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
 		return

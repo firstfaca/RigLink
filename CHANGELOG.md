@@ -2,6 +2,27 @@
 
 All notable changes to RigLink will be documented in this file.
 
+## [v0.3.0] - 2026-12-26
+
+### Added
+- **Single-MCP Native Multi-Workstation Concurrent Control (14 MCP Tools)**:
+  - Added hot-reloading `client.Pool` ([pool.go](internal/client/pool.go)) backed by `peers.json` (with automatic `peer.json` compatibility): maintains isolated pinned-TLS clients per paired workstation and automatically picks up newly paired, renamed, or switched workstations on disk without restarting your AI IDE or `riglink.exe mcp`.
+  - Added `peers_list` MCP tool (optional `probe: true` for live concurrent online/RTT probing) and an optional `target` parameter (`alias` | `host_name` | `device_id`) across all 13 existing MCP tools so AI coding agents can operate multiple paired workstations concurrently through a single `mcpServers` entry.
+  - Upgraded `stdio` MCP dispatch ([server.go](internal/mcp/server.go)) to bounded concurrent `tools/call` execution (up to 8 in-flight calls with mutex-protected `stdout` framing), strict ambiguity and wildcard (`*` / `all`) rejection for safety, and `_target`/`_target_id` response tagging when working across multiple workstations (preserving compact single-machine output when only one workstation is paired).
+- **Single-Window Multi-Workstation Desktop UI, Devices Tab & Parallel Transfers**:
+  - Added a dedicated **Devices** tab (`设备`) with warm multi-workstation cards, search & filters (`All` / `Enabled` / `Online`), default-star selection, live RTT status, and **per-workstation Enable/Disable pill switches** (`disabled` flag in `peers.json`) that dim paused devices and immediately gate both UI target dropdowns and MCP `client.Pool` access without erasing pairing credentials.
+  - Simplified **Connect** into a clean, clutter-free Pairing + Local Host workspace (removing redundant hero/book strips) and removed the redundant top-bar `EN` button now that Display Language lives cleanly in Settings.
+  - Added lightweight per-tab workstation selectors on the **Workstation**, **File Transfer**, and **Link Check** tabs (automatically listing enabled workstations and hiding when only 1 is enabled), allowing you to inspect GPU/jobs, browse files, or run link diagnostics on any enabled machine without changing the default workstation.
+  - Upgraded the File Transfer queue ([transfer.go](internal/webui/transfer.go)) to per-target parallel workers so uploads/downloads to different workstations run simultaneously, with target badges on queue rows and target-labeled confirmation prompts before remote deletions.
+  - Added silent non-blocking online/RTT probing on startup for enabled workstations.
+
+### Changed
+- **Redesigned Compact Single-Column Settings Page**:
+  - Reorganized **Security & Settings** into a clean, centered single-column card flow with warm Morandi **pill toggle switches** across all boolean settings and instant auto-saving for desktop preferences (while keeping an explicit in-card **Save & Apply** button for `config.json` host policy).
+  - Split startup preferences into two independent toggles: **Start RigLink on Windows Sign-In** (`launch_at_login`, HKCU Run) and **Start Local Host Service on Launch** (`autostart_host`), alongside a clean **Minimize to System Tray on Close** switch and **Follow System / 简体中文 / English** display language selector.
+  - Auto-hides the `scoped` Allowed Roots editor when `full_host` is selected, and merges Host Security Audit Log & Host Runtime Logs into one compact segmented-tab card.
+- **Link Check Button Clarity**: Renamed the 3rd Link Check action from **Check + Smoke Test** (`检测 + 冒烟测试`) to **Full Check** (`全面检测`) with an explanatory tooltip clarifying that it runs network checks plus an end-to-end read-only command and queue verification.
+
 ## [v0.2.2] - 2026-12-26
 
 ### Fixed

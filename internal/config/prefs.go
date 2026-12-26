@@ -19,10 +19,11 @@ const (
 
 // UIPrefs stores lightweight desktop UI preferences beside riglink.exe.
 type UIPrefs struct {
-	Language         string    `json:"language"`                    // "zh-CN" | "en"
+	Language         string    `json:"language"`                    // "auto" | "zh-CN" | "en"
 	AutoCheckUpdates bool      `json:"auto_check_updates"`          // check GitHub Releases automatically
 	CloseAction      string    `json:"close_action"`                // "exit" | "tray"
-	AutoStartHost    bool      `json:"autostart_host"`              // launch in tray and start host on Windows sign-in
+	LaunchAtLogin    bool      `json:"launch_at_login"`             // start RigLink silently in tray on Windows sign-in (HKCU\Run)
+	AutoStartHost    bool      `json:"autostart_host"`              // automatically start local Host Mode whenever RigLink launches
 	TransferConflict string    `json:"transfer_conflict,omitempty"` // "overwrite" | "skip" | "rename"
 	LastUpdateCheck  time.Time `json:"last_update_check,omitempty"`
 }
@@ -30,9 +31,10 @@ type UIPrefs struct {
 // DefaultUIPrefs returns the default portable UI preferences.
 func DefaultUIPrefs() UIPrefs {
 	return UIPrefs{
-		Language:         "zh-CN",
+		Language:         "auto",
 		AutoCheckUpdates: true,
 		CloseAction:      CloseActionTray,
+		LaunchAtLogin:    false,
 		AutoStartHost:    false,
 		TransferConflict: ConflictOverwrite,
 	}
@@ -49,6 +51,13 @@ func LoadUIPrefs(path string) UIPrefs {
 	if err := json.Unmarshal(raw, &prefs); err != nil {
 		return DefaultUIPrefs()
 	}
+	// Seamless upgrade from v0.2.x where autostart_host controlled both login launch & host start.
+	var rawMap map[string]json.RawMessage
+	if json.Unmarshal(raw, &rawMap) == nil {
+		if _, hasLaunch := rawMap["launch_at_login"]; !hasLaunch && prefs.AutoStartHost {
+			prefs.LaunchAtLogin = true
+		}
+	}
 	prefs.Language = NormalizeLanguage(prefs.Language)
 	prefs.CloseAction = NormalizeCloseAction(prefs.CloseAction)
 	prefs.TransferConflict = NormalizeConflictPolicy(prefs.TransferConflict)
@@ -63,13 +72,17 @@ func SaveUIPrefs(path string, prefs UIPrefs) error {
 	return WriteJSONAtomic(path, prefs, 0o600)
 }
 
-// NormalizeLanguage canonicalizes supported UI locales ("zh-CN" or "en").
+// NormalizeLanguage canonicalizes supported UI locales ("auto", "zh-CN", or "en").
 func NormalizeLanguage(lang string) string {
 	l := strings.ToLower(strings.TrimSpace(lang))
-	if strings.HasPrefix(l, "en") {
+	switch {
+	case l == "auto" || l == "system":
+		return "auto"
+	case strings.HasPrefix(l, "en"):
 		return "en"
+	default:
+		return "zh-CN"
 	}
-	return "zh-CN"
 }
 
 // NormalizeCloseAction canonicalizes close behavior ("exit" or "tray").

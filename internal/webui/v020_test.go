@@ -44,17 +44,19 @@ func TestV020WebUIPrefsLocalOpsPeersBookAndSlidingSpeed(t *testing.T) {
 		return rec
 	}
 
-	// 1. Prefs: close_action + transfer_conflict + autostart_host
+	// 1. Prefs: language=auto + close_action + transfer_conflict + split launch_at_login & autostart_host
 	rec := doReq(http.MethodPost, "/ui/api/prefs", map[string]any{
+		"language":          "auto",
 		"close_action":      "exit",
 		"transfer_conflict": "rename",
+		"launch_at_login":   true,
 		"autostart_host":    true,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("prefs POST failed (%d): %s", rec.Code, rec.Body.String())
 	}
 	prefs := srv.CurrentPrefs()
-	if prefs.CloseAction != config.CloseActionExit || prefs.TransferConflict != config.ConflictRename || !prefs.AutoStartHost {
+	if prefs.Language != "auto" || prefs.CloseAction != config.CloseActionExit || prefs.TransferConflict != config.ConflictRename || !prefs.LaunchAtLogin || !prefs.AutoStartHost {
 		t.Fatalf("unexpected prefs: %+v", prefs)
 	}
 

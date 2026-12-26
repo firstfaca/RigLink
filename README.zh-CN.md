@@ -14,7 +14,7 @@
 
 无云端账号、严禁内置公共中继、零外部运行时依赖——所有通信严格端到端加密，所有配置与数据只保存在你自己的电脑上。
 
-![RigLink 简体中文主界面（远程连接）](assets/preview-zh.png)
+![RigLink 简体中文界面（设备列表与多机开关）](assets/preview-zh.png)
 
 ---
 
@@ -27,9 +27,9 @@
 ## 核心特性
 
 ### 原生暖色桌面体验、双语界面与自动更新
-- **紧凑原生 Windows 11 窗口**：零黑框闪烁（`-H=windowsgui`），支持 Per-Monitor V2 高分屏缩放、设置中自由切换**「关闭窗口直接退出 / 最小化到系统托盘」**、可选**开机静默自启被控服务**（写 `HKCU\Run`，无需管理员权限）、`riglink://pair?...` 一键配对口令，以及支持别名与一键切换的**常用工作站设备簿（`peers.json`）**。
-- **双栏文件传输工作台（断点续传 & 右键安全管理）**：支持**单任务/全部暂停与恢复**（偏移量分块续传 + 整文件/分片 SHA-256 校验）、右键菜单与二次确认弹窗（**本机删除安全移入 Windows 回收站**，远端删除带不可撤销提示与目录策略护栏）、表头排序、即时筛选、同名冲突策略（覆盖/跳过/自动重命名）、跨栏拖拽直传，以及纯字节滑动瞬时速率（`GB/s` → `MB/s` → `KB/s` → `B/s`）。
-- **简体中文 / English 一键切换 & SHA-256 自动更新**：顶栏即时切换中英文；自动更新对接 GitHub Releases `release-manifest.json`（不触发 API 限流），支持安装版静默升级与便携版原地原子替换。
+- **紧凑原生 Windows 11 窗口、设备列表与多工作站并发操控**：零黑框闪烁（`-H=windowsgui`），支持 Per-Monitor V2 高分屏缩放；新增独立**「设备」**页，支持搜索筛选、星标设为默认、实时在线延迟与**单机一键启停开关**（熄灭即同时阻断页面与 MCP 访问，保留凭证免重配）；多机启用时在**工作站 / 传输 / 链路**自动浮现轻量目标选择器；**「设置」**页采用紧凑单栏暖色胶囊开关，独立配置「开机自动启动（`HKCU\Run`）」、「启动后自动开启主机」、「关闭最小化到托盘」与「跟随系统 / 简体中文 / English」显示语言。
+- **双栏文件传输工作台（多机并行传输 & 断点续传）**：按目标主机独立并发队列（可同时向多台工作站上传/下载）、支持**单任务/全部暂停与恢复**（偏移量分块续传 + 整文件/分片 SHA-256 校验）、右键菜单与二次确认弹窗（**本机删除安全移入 Windows 回收站**，远端删除明确标明目标主机与不可撤销提示）、表头排序、即时筛选、同名冲突策略（覆盖/跳过/自动重命名）、跨栏拖拽直传，以及纯字节滑动瞬时速率（`GB/s` → `MB/s` → `KB/s` → `B/s`）。
+- **双语界面 & SHA-256 自动更新**：在设置中自由切换跟随系统 / 简体中文 / English；自动更新对接 GitHub Releases `release-manifest.json`（不触发 API 限流），自动识别 Windows 系统代理，支持安装版在 `riglink.exe mcp` 运行中无弹窗静默升级与便携版原地原子替换。
 
 ### 双栈直连、双向测速与端到端强认证
 - **IPv4 + 校园网公网 IPv6 竞速 & 双向纯内存测速**：自动双栈监听、多路并行竞速与可达地址自动优选；内置**链路检测**，提供多轮 Min/Avg/P95 RTT、**抖动（Jitter）**、丢包率、**零落盘双向纯内存吞吐测速**，以及跨子网隔离与代理/TUN 冲突排查。
@@ -51,8 +51,11 @@
 ### 远端工作站硬件、RTX 显存与异步任务队列
 ![RigLink 工作站与 GPU 调度](assets/preview-workstation.png)
 
-### 双栏文件传输（端到端直传、无中转）
+### 双栏文件传输（多机并行直传、无中转）
 ![RigLink 双栏文件传输](assets/preview-transfer.png)
+
+### 紧凑单栏安全与设置（暖色胶囊开关）
+![RigLink 安全与设置](assets/preview-settings.png)
 
 ---
 
@@ -115,10 +118,13 @@
 
 ---
 
-## 13 个 MCP 工具清单
+## 14 个 MCP 工具清单（单 MCP 并发操控多台工作站）
+
+除 `peers_list` 外，下列全部 13 个工具均支持可选参数 `target`（传别名 / 主机名 / `device_id`），AI 客户端只需配置一个 `riglink` MCP 即可并发操控多台已配对工作站；不传 `target` 时自动沿用当前默认工作站，且严格拒绝 `*`/`all` 广播与重名歧义目标以防误操作。
 
 | 分类 | 工具名 | 核心参数与用途 |
 |---|---|---|
+| 多机管理 | `peers_list` | 列出 `peers.json` 中所有已配对工作站（别名、默认激活项、证书短指纹、候选地址）；传 `probe=true` 并发探测在线状态与 RTT |
 | 环境与硬件 | `host_info` | CPU/内存/磁盘、`user_home`/`desktop_dir`/`base_dir`、NVIDIA GPU 显存与活跃 CUDA 进程（折叠 0 MB WDDM 噪音）、Python/Conda（零子进程识别 Python 版本）/venv/uv/Git/Node/FFmpeg |
 | 文件系统 | `fs_list` | 紧凑过滤噪音列目录（`depth` 1–4、`glob`、`include_hidden`），默认跳过 `.git`/`node_modules`/`__pycache__`/`.venv`/`.riglink_bak` |
 | 文件系统 | `fs_read` | 带行号读取文本（`start_line`/`end_line`）、截断标记、自动拒绝二进制文件 |
@@ -168,7 +174,7 @@ docker run -d --name riglink-coord --restart unless-stopped \
 
 ```powershell
 # 一键静态检查、全量测试、打包便携版 + 安装版 + Coord 并生成 SHA256SUMS.txt 与 release-manifest.json
-.\scripts\build.ps1 -Version v0.1.0
+.\scripts\build.ps1 -Version v0.3.0
 
 # 或直接运行测试与编译 riglink.exe
 go test -count=1 ./...

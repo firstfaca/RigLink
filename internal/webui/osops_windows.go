@@ -108,9 +108,14 @@ func RevealInExplorer(targetPath string) error {
 	return cmd.Start()
 }
 
-// SetAutoStartHost configures HKCU\...\Run\RigLink (no admin privileges required)
-// so RigLink starts silently in the tray with Host Mode active on Windows sign-in.
+// SetAutoStartHost configures HKCU\...\Run\RigLink with Host Mode auto-start enabled.
 func SetAutoStartHost(exePath string, enabled bool) error {
+	return SetLaunchAtLogin(exePath, enabled, true)
+}
+
+// SetLaunchAtLogin configures HKCU\...\Run\RigLink (no admin privileges required)
+// so RigLink starts silently in the tray on Windows sign-in, optionally enabling Host Mode.
+func SetLaunchAtLogin(exePath string, enabled bool, withHost bool) error {
 	subKeyPtr, err := syscall.UTF16PtrFromString(runKeySubPath)
 	if err != nil {
 		return err
@@ -148,7 +153,10 @@ func SetAutoStartHost(exePath string, enabled bool) error {
 	if err != nil || absExe == "" {
 		return errors.New("cannot resolve riglink.exe path for autostart")
 	}
-	cmdVal := fmt.Sprintf(`"%s" ui --tray --autostart-host`, absExe)
+	cmdVal := fmt.Sprintf(`"%s" ui --tray`, absExe)
+	if withHost {
+		cmdVal += " --autostart-host"
+	}
 	cmdUTF16, err := syscall.UTF16FromString(cmdVal)
 	if err != nil {
 		return err

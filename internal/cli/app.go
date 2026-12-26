@@ -12,7 +12,6 @@ import (
 	"syscall"
 
 	"riglink/internal/client"
-	"riglink/internal/config"
 	"riglink/internal/desktop"
 	"riglink/internal/mcp"
 	"riglink/internal/paths"
@@ -153,7 +152,7 @@ func runDesktopApp(layout paths.Layout, args []string) error {
 	if err != nil {
 		return err
 	}
-	if *autostartHost {
+	if *autostartHost || srv.CurrentPrefs().AutoStartHost {
 		_ = srv.StartHostBackground()
 	}
 
@@ -210,19 +209,58 @@ func runWebFallback(layout paths.Layout, args []string) error {
 	return err
 }
 
+type mcpPoolRouter struct {
+	pool *client.Pool
+}
+
+func (r mcpPoolRouter) ResolveBackend(target string) (mcp.ToolBackend, mcp.TargetInfo, int, error) {
+	cli, entry, total, err := r.pool.ClientFor(target)
+	if err != nil {
+		return nil, mcp.TargetInfo{}, total, err
+	}
+	return cli, mcp.TargetInfo{
+		ID:          entry.ID,
+		DeviceID:    entry.DeviceID,
+		HostName:    entry.HostName,
+		Alias:       entry.Alias,
+		DisplayName: entry.DisplayName(),
+	}, total, nil
+}
+
+func (r mcpPoolRouter) ListPeers(ctx context.Context, probe bool) ([]mcp.PeerListItem, string, error) {
+	peers, activeID, err := r.pool.ListPeers(ctx, probe)
+	if err != nil {
+		return nil, "", err
+	}
+	out := make([]mcp.PeerListItem, len(peers))
+	for i, p := range peers {
+		out[i] = mcp.PeerListItem{
+			ID:          p.ID,
+			DeviceID:    p.DeviceID,
+			HostName:    p.HostName,
+			Alias:       p.Alias,
+			DisplayName: p.DisplayName,
+			Enabled:     p.Enabled,
+			Active:      p.Active,
+			CertShort:   p.CertShort,
+			Endpoints:   p.Endpoints,
+			Online:      p.Online,
+			RTTMS:       p.RTTMS,
+			Endpoint:    p.Endpoint,
+			Error:       p.Error,
+		}
+	}
+	return out, activeID, nil
+}
+
 func runMCP(layout paths.Layout) error {
-	peer, err := config.LoadPeerConfig(layout.PeerFile())
-	if err != nil {
-		return fmt.Errorf("load peer.json (%s): %w (run `riglink.exe` to pair first)", layout.PeerFile(), err)
-	}
-	cli, err := client.New(peer)
-	if err != nil {
-		return err
-	}
+	// Hot-reloading PeerPool reads peers.json (and legacy peer.json) on demand so
+	// newly paired workstations become immediately usable without restarting the IDE.
+	pool := client.NewPool(layout.PeersFile(), layout.PeerFile())
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	srv := mcp.NewServer(cli, os.Stdin, os.Stdout, os.Stderr)
+	srv := mcp.NewMultiServer(mcpPoolRouter{pool: pool}, os.Stdin, os.Stdout, os.Stderr)
 	return srv.Serve(ctx)
 }
 

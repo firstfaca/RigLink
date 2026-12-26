@@ -205,6 +205,7 @@ func (s *Server) handlePrefs(w http.ResponseWriter, r *http.Request) {
 			Language         *string `json:"language"`
 			AutoCheckUpdates *bool   `json:"auto_check_updates"`
 			CloseAction      *string `json:"close_action"`
+			LaunchAtLogin    *bool   `json:"launch_at_login"`
 			AutoStartHost    *bool   `json:"autostart_host"`
 			TransferConflict *string `json:"transfer_conflict"`
 		}
@@ -226,17 +227,22 @@ func (s *Server) handlePrefs(w http.ResponseWriter, r *http.Request) {
 			prefs.TransferConflict = config.NormalizeConflictPolicy(*req.TransferConflict)
 		}
 		if req.AutoStartHost != nil {
+			prefs.AutoStartHost = *req.AutoStartHost
+		}
+		if req.LaunchAtLogin != nil {
+			prefs.LaunchAtLogin = *req.LaunchAtLogin
+		}
+		if req.LaunchAtLogin != nil || (req.AutoStartHost != nil && prefs.LaunchAtLogin) {
 			// Only modify HKCU Run registry when running from a real executable file on disk
 			// (avoids mutating host registry during unit tests with dummy exePath).
 			if filepath.IsAbs(s.exePath) {
 				if _, statErr := os.Stat(s.exePath); statErr == nil {
-					if err := SetAutoStartHost(s.exePath, *req.AutoStartHost); err != nil {
+					if err := SetLaunchAtLogin(s.exePath, prefs.LaunchAtLogin, prefs.AutoStartHost); err != nil {
 						writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 						return
 					}
 				}
 			}
-			prefs.AutoStartHost = *req.AutoStartHost
 		}
 		if err := config.SaveUIPrefs(s.layout.PrefsFile(), prefs); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

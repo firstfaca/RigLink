@@ -46,5 +46,10 @@ func SetAutoStartHost(_ string, _ bool) error {
 	return errors.New("autostart is only supported on Windows")
 }
 
+// SetLaunchAtLogin is a no-op outside Windows.
+func SetLaunchAtLogin(_ string, _ bool, _ bool) error {
+	return errors.New("autostart is only supported on Windows")
+}
+
 // IsAutoStartHostEnabled returns false outside Windows.
 func IsAutoStartHostEnabled() bool { return false }
