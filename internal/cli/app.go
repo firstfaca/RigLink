@@ -144,6 +144,17 @@ func runDesktopApp(layout paths.Layout, args []string) error {
 		return runWebFallback(layout, nil)
 	}
 
+	// Enforce single desktop instance per portable directory: double-clicking
+	// riglink.exe while minimized to the tray wakes the existing window instead
+	// of spawning a second process and duplicate tray icon.
+	instLock, alreadyRunning, lockErr := desktop.AcquireSingleInstance(layout.BaseDir, !*startTray)
+	if lockErr == nil && alreadyRunning {
+		return nil
+	}
+	if instLock != nil {
+		defer instLock.Release()
+	}
+
 	exePath, err := paths.ExePath()
 	if err != nil {
 		exePath = "riglink.exe"
@@ -152,6 +163,12 @@ func runDesktopApp(layout paths.Layout, args []string) error {
 	if err != nil {
 		return err
 	}
+	srv.SetBeforeRelaunch(func() {
+		desktop.CleanupActiveTrays()
+		if instLock != nil {
+			instLock.Release()
+		}
+	})
 	if *autostartHost || srv.CurrentPrefs().AutoStartHost {
 		_ = srv.StartHostBackground()
 	}

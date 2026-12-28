@@ -29,6 +29,7 @@ type BrowserEntry struct {
 	Ext     string    `json:"ext"`
 	Size    int64     `json:"size"`
 	ModTime time.Time `json:"mod_time"`
+	Hidden  bool      `json:"hidden,omitempty"`
 }
 
 // RootPreset is a quick-jump folder option in the address bar dropdown.
@@ -594,6 +595,7 @@ func (tm *transferManager) finishTask(id, state string, done, total int64, files
 
 func (s *Server) handleLocalRoots(w http.ResponseWriter, r *http.Request) {
 	var presets []RootPreset
+	var drives []RootPreset
 	seen := map[string]bool{}
 	add := func(label, p string) {
 		p = filepath.Clean(p)
@@ -607,14 +609,23 @@ func (s *Server) handleLocalRoots(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	homeDir := ""
+	desktopDir := ""
 	add("RigLink 目录", s.layout.BaseDir)
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		add("桌面", filepath.Join(home, "Desktop"))
-		add("下载", filepath.Join(home, "Downloads"))
-		add("用户目录", home)
+		homeDir = filepath.Clean(home)
+		desk := filepath.Join(homeDir, "Desktop")
+		if st, sErr := os.Stat(desk); sErr == nil && st.IsDir() {
+			desktopDir = desk
+		}
+		add("桌面", desk)
+		add("下载", filepath.Join(homeDir, "Downloads"))
+		add("用户目录", homeDir)
 	}
 	for _, d := range sysinfo.LocalDisks() {
-		add(fmt.Sprintf("本地磁盘 (%s)", strings.TrimRight(d.Path, `\`)), d.Path)
+		lbl := strings.TrimRight(d.Path, `\`)
+		add(fmt.Sprintf("本地磁盘 (%s)", lbl), d.Path)
+		drives = append(drives, RootPreset{Label: lbl, Path: d.Path})
 	}
 
 	defaultPath := s.layout.BaseDir
@@ -623,6 +634,9 @@ func (s *Server) handleLocalRoots(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"default_path": defaultPath,
+		"home_dir":     homeDir,
+		"desktop_dir":  desktopDir,
+		"drives":       drives,
 		"presets":      presets,
 	})
 }
@@ -645,8 +659,9 @@ func (s *Server) handleLocalList(w http.ResponseWriter, r *http.Request) {
 
 	entries := make([]BrowserEntry, 0, len(dirEntries))
 	for _, de := range dirEntries {
-		// Hide active resumable .part temporary files from user listing.
-		if strings.HasPrefix(de.Name(), ".riglink-") && strings.HasSuffix(de.Name(), ".part") {
+		// Hide active resumable .part temp files and internal HWND lock files.
+		if (strings.HasPrefix(de.Name(), ".riglink-") && strings.HasSuffix(de.Name(), ".part")) ||
+			strings.EqualFold(de.Name(), ".riglink-ui.hwnd") {
 			continue
 		}
 		fi, err := de.Info()
@@ -659,13 +674,15 @@ func (s *Server) handleLocalList(w http.ResponseWriter, r *http.Request) {
 			typ = "dir"
 			ext = ""
 		}
+		fullPath := filepath.Join(abs, de.Name())
 		entries = append(entries, BrowserEntry{
-			Path:    filepath.Join(abs, de.Name()),
+			Path:    fullPath,
 			Name:    de.Name(),
 			Type:    typ,
 			Ext:     ext,
 			Size:    fi.Size(),
 			ModTime: fi.ModTime().UTC(),
+			Hidden:  IsLocalEntryHidden(fullPath, de.Name()),
 		})
 	}
 	sortBrowserEntries(entries)
@@ -802,22 +819,31 @@ func (s *Server) handleRemoteFSRoots(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var presets []RootPreset
+	var drives []RootPreset
+	var allowedRoots []RootPreset
+	homeDir := strings.TrimSpace(info.UserHome)
+	desktopDir := strings.TrimSpace(info.DesktopDir)
 	if info.AccessMode == "scoped" && len(info.AllowedRoots) > 0 {
 		for _, root := range info.AllowedRoots {
 			presets = append(presets, RootPreset{Label: "授权目录: " + root, Path: root})
+			allowedRoots = append(allowedRoots, RootPreset{Label: filepath.Base(root), Path: root})
 		}
+		homeDir = ""
+		desktopDir = ""
 	} else {
-		if strings.TrimSpace(info.DesktopDir) != "" {
-			presets = append(presets, RootPreset{Label: "远端桌面", Path: info.DesktopDir})
+		if desktopDir != "" {
+			presets = append(presets, RootPreset{Label: "远端桌面", Path: desktopDir})
 		}
-		if strings.TrimSpace(info.UserHome) != "" {
-			presets = append(presets, RootPreset{Label: "远端用户目录", Path: info.UserHome})
+		if homeDir != "" {
+			presets = append(presets, RootPreset{Label: "远端用户目录", Path: homeDir})
 		}
 		if strings.TrimSpace(info.BaseDir) != "" {
 			presets = append(presets, RootPreset{Label: "远端 RigLink", Path: info.BaseDir})
 		}
 		for _, d := range info.Disks {
-			presets = append(presets, RootPreset{Label: fmt.Sprintf("远端磁盘 (%s)", strings.TrimRight(d.Path, `\`)), Path: d.Path})
+			lbl := strings.TrimRight(d.Path, `\`)
+			presets = append(presets, RootPreset{Label: fmt.Sprintf("远端磁盘 (%s)", lbl), Path: d.Path})
+			drives = append(drives, RootPreset{Label: lbl, Path: d.Path})
 		}
 	}
 
@@ -826,13 +852,31 @@ func (s *Server) handleRemoteFSRoots(w http.ResponseWriter, r *http.Request) {
 		defaultPath = presets[0].Path
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"target_id":    entry.ID,
-		"target_name":  entry.DisplayName(),
-		"host_name":    info.HostName,
-		"access_mode":  info.AccessMode,
-		"default_path": defaultPath,
-		"presets":      presets,
+		"target_id":     entry.ID,
+		"target_name":   entry.DisplayName(),
+		"host_name":     info.HostName,
+		"access_mode":   info.AccessMode,
+		"default_path":  defaultPath,
+		"home_dir":      homeDir,
+		"desktop_dir":   desktopDir,
+		"drives":        drives,
+		"allowed_roots": allowedRoots,
+		"presets":       presets,
 	})
+}
+
+func isFallbackRemoteHidden(name string) bool {
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	switch strings.ToLower(name) {
+	case "desktop.ini", "thumbs.db", "appdata", "application data", "cookies",
+		"local settings", "my documents", "nethood", "printhood", "recent",
+		"sendto", "start menu", "templates", "ntuser.dat", "$recycle.bin",
+		"system volume information":
+		return true
+	}
+	return false
 }
 
 func (s *Server) handleRemoteFSList(w http.ResponseWriter, r *http.Request) {
@@ -862,7 +906,8 @@ func (s *Server) handleRemoteFSList(w http.ResponseWriter, r *http.Request) {
 
 	entries := make([]BrowserEntry, 0, len(lr.Entries))
 	for _, e := range lr.Entries {
-		if strings.HasPrefix(e.Name, ".riglink-") && strings.HasSuffix(e.Name, ".part") {
+		if (strings.HasPrefix(e.Name, ".riglink-") && strings.HasSuffix(e.Name, ".part")) ||
+			strings.EqualFold(e.Name, ".riglink-ui.hwnd") {
 			continue
 		}
 		ext := ""
@@ -876,6 +921,7 @@ func (s *Server) handleRemoteFSList(w http.ResponseWriter, r *http.Request) {
 			Ext:     ext,
 			Size:    e.Size,
 			ModTime: e.ModTime,
+			Hidden:  e.Hidden || isFallbackRemoteHidden(e.Name),
 		})
 	}
 	sortBrowserEntries(entries)

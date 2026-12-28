@@ -2,6 +2,18 @@
 
 All notable changes to RigLink will be documented in this file.
 
+## [v0.3.5] - 2026-12-28
+
+### Added & Fixed
+- **Windows Physical-NIC TUN Bypass Racing & Localized Smart Diagnostics**:
+  - Added Winsock2 socket-level interface pinning (`IP_UNICAST_IF` / `IPV6_UNICAST_IF` + matching source IP in [bypass_windows.go](internal/transport/bypass_windows.go)) and dual-path racing in [dialer.go](internal/transport/dialer.go): when a global Fake-IP proxy TUN adapter (such as Bettbox / Clash / Mihomo Wintun) is active, RigLink races a direct physical-NIC path against the system default route, automatically bypassing TUN for full native LAN/campus throughput while still preserving intentional Tailscale/ZeroTier VPN routes.
+  - Filtered proxy TUN, Fake-IP (`198.18.0.0/15`), and hypervisor virtual adapters out of host candidate announcements ([lan.go](internal/discovery/lan.go)).
+  - Added real egress NIC detection (`DetectEgressInterface`), suppressed false-alarm TUN banners on healthy physical-NIC connections and the Connect home page ([server.go](internal/webui/server.go)), and localized all Link Check TUN/RTT/proxy warnings into Chinese and English ([app.js](internal/webui/static/app.js), [i18n.js](internal/webui/static/i18n.js)).
+- **Single-Instance Desktop Guard & Tray Window Wake-Up**:
+  - Added a per-`BaseDir` Windows named mutex and `RegisterWindowMessageW` activation path ([singleinstance_windows.go](internal/desktop/singleinstance_windows.go), [window_windows.go](internal/desktop/window_windows.go), [app.go](internal/cli/app.go)): double-clicking `riglink.exe` while already running in the system tray now restores and focuses the existing window instead of spawning a duplicate process and duplicate tray icon, while cleanly releasing the lock and tray icon before auto-update relaunch ([updates.go](internal/webui/updates.go)).
+- **New File Transfer Directory Tree Popover & Show Hidden Toggle**:
+  - Replaced the native `<select>` quick-jump dropdowns in the File Transfer tab with a warm custom floating directory tree popover featuring **Home / Drives** (or **Allowed Roots** in `scoped` mode) tabs, lazy-loaded expandable subfolders, and a **`Show hidden items`** (`显示隐藏项`) toggle synced across both the tree and file list ([index.html](internal/webui/static/index.html), [styles.css](internal/webui/static/styles.css), [app.js](internal/webui/static/app.js), [transfer.go](internal/webui/transfer.go), [hidden_windows.go](internal/fsops/hidden_windows.go)).
+
 ## [v0.3.4] - 2026-12-26
 
 ### Fixed & Improved

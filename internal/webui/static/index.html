@@ -20,7 +20,7 @@
         </div>
         <div class="brand-name">
           <span>RigLink</span>
-          <span class="ver" id="sb-version">v0.3.4</span>
+          <span class="ver" id="sb-version">v0.3.5</span>
         </div>
       </div>
 
@@ -408,9 +408,24 @@
                 </button>
                 <div class="tx-addr-wrap">
                   <input id="tx-local-path" class="tx-addr mono" type="text" onkeydown="if(event.key==='Enter') txNavigate('local', this.value)" />
-                  <select id="tx-local-presets" class="tx-preset-select" data-i18n-title="tx_presets_title" title="快捷切换目录" onchange="if(this.value) txNavigate('local', this.value); this.selectedIndex=0;"></select>
+                  <button type="button" id="tx-local-picker-btn" class="tx-preset-btn" data-i18n-title="tx_presets_title" title="快捷切换目录" onclick="toggleDirPicker(event,'local')">
+                    <svg class="ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 9l6 6 6-6"/></svg>
+                  </button>
                 </div>
                 <input id="tx-local-filter" class="tx-filter" type="text" data-i18n-placeholder="tx_filter_ph" placeholder="筛选…" oninput="txSetFilter('local', this.value)" />
+              </div>
+              <div id="tx-local-popover" class="dir-popover hidden" onclick="event.stopPropagation()">
+                <div class="dir-pop-tabs" id="tx-local-pop-tabs">
+                  <button type="button" class="dir-pop-tab active" data-tab="home" onclick="switchDirPickerTab('local','home')" data-i18n="tx_picker_home">主目录</button>
+                  <button type="button" class="dir-pop-tab" data-tab="drives" onclick="switchDirPickerTab('local','drives')" data-i18n="tx_picker_drives">磁盘</button>
+                </div>
+                <div class="dir-pop-tree" id="tx-local-pop-tree"></div>
+                <div class="dir-pop-foot">
+                  <label class="dir-pop-hidden-chk">
+                    <input type="checkbox" id="tx-local-show-hidden" onchange="toggleShowHidden('local', this.checked)" />
+                    <span data-i18n="tx_picker_show_hidden">显示隐藏项</span>
+                  </label>
+                </div>
               </div>
               <div class="tx-table-head">
                 <label class="tx-chk"><input type="checkbox" id="tx-local-all" onchange="txToggleAll('local', this.checked)" /></label>
@@ -453,9 +468,24 @@
                 </button>
                 <div class="tx-addr-wrap">
                   <input id="tx-remote-path" class="tx-addr mono" type="text" onkeydown="if(event.key==='Enter') txNavigate('remote', this.value)" />
-                  <select id="tx-remote-presets" class="tx-preset-select" data-i18n-title="tx_presets_title" title="快捷切换目录" onchange="if(this.value) txNavigate('remote', this.value); this.selectedIndex=0;"></select>
+                  <button type="button" id="tx-remote-picker-btn" class="tx-preset-btn" data-i18n-title="tx_presets_title" title="快捷切换目录" onclick="toggleDirPicker(event,'remote')">
+                    <svg class="ico-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M6 9l6 6 6-6"/></svg>
+                  </button>
                 </div>
                 <input id="tx-remote-filter" class="tx-filter" type="text" data-i18n-placeholder="tx_filter_ph" placeholder="筛选…" oninput="txSetFilter('remote', this.value)" />
+              </div>
+              <div id="tx-remote-popover" class="dir-popover hidden" onclick="event.stopPropagation()">
+                <div class="dir-pop-tabs" id="tx-remote-pop-tabs">
+                  <button type="button" class="dir-pop-tab active" data-tab="home" onclick="switchDirPickerTab('remote','home')" data-i18n="tx_picker_home">主目录</button>
+                  <button type="button" class="dir-pop-tab" data-tab="drives" onclick="switchDirPickerTab('remote','drives')" data-i18n="tx_picker_drives">磁盘</button>
+                </div>
+                <div class="dir-pop-tree" id="tx-remote-pop-tree"></div>
+                <div class="dir-pop-foot">
+                  <label class="dir-pop-hidden-chk">
+                    <input type="checkbox" id="tx-remote-show-hidden" onchange="toggleShowHidden('remote', this.checked)" />
+                    <span data-i18n="tx_picker_show_hidden">显示隐藏项</span>
+                  </label>
+                </div>
               </div>
               <div class="tx-table-head">
                 <label class="tx-chk"><input type="checkbox" id="tx-remote-all" onchange="txToggleAll('remote', this.checked)" /></label>

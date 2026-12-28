@@ -155,8 +155,16 @@ func LocalHostEndpoints(port int) []string {
 			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 				continue
 			}
+			if isProxyOrHypervisorIfaceName(iface.Name) {
+				continue
+			}
 			addrs, err := iface.Addrs()
 			if err != nil {
+				continue
+			}
+			// Skip any adapter carrying Fake-IP (198.18.0.0/15) completely so proxy TUN
+			// interfaces never leak synthetic IPv4 or IPv6 addresses into host candidates.
+			if hasFakeIPAddr(addrs) {
 				continue
 			}
 			for _, a := range addrs {
@@ -282,4 +290,34 @@ func prependUnique(list []string, item string) []string {
 		}
 	}
 	return out
+}
+
+func isProxyOrHypervisorIfaceName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	if low == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"wintun", "utun", "tun", "tap-windows", "clash", "mihomo",
+		"sing-box", "singbox", "bettbox", "v2ray", "nekoray", "flclash",
+		"vethernet", "hyper-v", "wsl", "docker", "vmware", "virtualbox",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasFakeIPAddr(addrs []net.Addr) bool {
+	for _, a := range addrs {
+		ipNet, ok := a.(*net.IPNet)
+		if !ok || ipNet.IP == nil {
+			continue
+		}
+		if ip4 := ipNet.IP.To4(); ip4 != nil && ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+			return true
+		}
+	}
+	return false
 }

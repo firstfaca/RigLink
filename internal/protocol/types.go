@@ -126,6 +126,7 @@ type FSEntry struct {
 	Type    string    `json:"type"` // file, dir, symlink
 	Size    int64     `json:"size"`
 	ModTime time.Time `json:"mod_time"`
+	Hidden  bool      `json:"hidden,omitempty"`
 }
 
 type FSListResponse struct {

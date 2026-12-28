@@ -127,6 +127,8 @@ type trayController struct {
 	hwnd          uintptr
 	origWndProc   uintptr
 	hIcon         uintptr
+	activateMsg   uintptr
+	baseDir       string
 	isHostRunning func() bool
 	closeAction   func() string
 	language      func() string
@@ -205,8 +207,10 @@ func Run(opts Options) error {
 		_, _, _ = procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, hIcon)
 	}
 
-	tc := installTray(hwnd, hIcon, opts.IsHostRunning, opts.CloseAction, opts.Language)
+	tc := installTray(hwnd, hIcon, opts.BaseDir, opts.IsHostRunning, opts.CloseAction, opts.Language)
 	defer tc.cleanup()
+	writeWindowHint(opts.BaseDir, hwnd)
+	defer removeWindowHint(opts.BaseDir)
 
 	// Refine with per-window monitor DPI, set DPI-aware min size, and center in work area.
 	winDPI := getWindowDPI(hwnd)
@@ -291,10 +295,12 @@ func enableLightTitleBar(hwnd uintptr) {
 	_, _, _ = procDwmSetWindowAttribute.Call(hwnd, 36, uintptr(unsafe.Pointer(&textColor)), unsafe.Sizeof(textColor))
 }
 
-func installTray(hwnd, hIcon uintptr, isHostRunning func() bool, closeAction func() string, language func() string) *trayController {
+func installTray(hwnd, hIcon uintptr, baseDir string, isHostRunning func() bool, closeAction func() string, language func() string) *trayController {
 	tc := &trayController{
 		hwnd:          hwnd,
 		hIcon:         hIcon,
+		activateMsg:   registerActivateMessage(baseDir),
+		baseDir:       baseDir,
 		isHostRunning: isHostRunning,
 		closeAction:   closeAction,
 		language:      language,
@@ -405,6 +411,11 @@ func trayWndProc(hwnd, msg, wp, lp uintptr) uintptr {
 	tc := activeTrays[hwnd]
 	trayMu.Unlock()
 	if tc == nil {
+		return 0
+	}
+
+	if tc.activateMsg != 0 && msg == tc.activateMsg {
+		tc.restoreWindow()
 		return 0
 	}
 

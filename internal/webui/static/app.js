@@ -28,8 +28,18 @@ const txState = {
   lastActiveCount: 0,
   lastTransferPayload: null,
   dragSide: "",
-  local: { path: "", parent: "", history: [], entries: [], selected: new Set(), filter: "", sortKey: "name", sortDir: 1 },
-  remote: { path: "", parent: "", history: [], entries: [], selected: new Set(), filter: "", sortKey: "name", sortDir: 1 },
+  local: {
+    path: "", parent: "", history: [], entries: [], selected: new Set(),
+    filter: "", sortKey: "name", sortDir: 1, showHidden: false,
+    homeDir: "", desktopDir: "", drives: [], allowedRoots: [], accessMode: "full_host",
+    pickerOpen: false, pickerTab: "home", expanded: new Set(), treeCache: {}, treeLoading: new Set(),
+  },
+  remote: {
+    path: "", parent: "", history: [], entries: [], selected: new Set(),
+    filter: "", sortKey: "name", sortDir: 1, showHidden: false,
+    homeDir: "", desktopDir: "", drives: [], allowedRoots: [], accessMode: "full_host",
+    pickerOpen: false, pickerTab: "home", expanded: new Set(), treeCache: {}, treeLoading: new Set(),
+  },
 };
 
 // Custom modal promise controllers
@@ -126,6 +136,7 @@ function confirmModal() {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     closeCtxMenu();
+    closeDirPickers();
     if (conflictResolve) resolveConflictModal(null);
     if (modalResolve) closeModal(null);
   } else if (e.key === "Enter" && modalResolve && !document.getElementById("modal-input-wrap").classList.contains("hidden")) {
@@ -530,6 +541,10 @@ function onTxTargetChange(id) {
   txState.remote.path = "";
   txState.remote.history = [];
   txState.remote.selected.clear();
+  txState.remote.expanded.clear();
+  txState.remote.treeCache = {};
+  txState.remote.treeLoading.clear();
+  closeDirPickers();
   loadSideRoots("remote");
 }
 
@@ -1445,14 +1460,42 @@ async function runLinkCheck(smoke) {
       </div>
     `;
 
-    const warns = (route.warnings || []).map((w) => `<div class="strip-warn mt-10">${esc(w)}</div>`).join("");
+    const formatNetWarn = (w) => {
+      if (!w || typeof w === "string") return w || "";
+      switch (w.code) {
+        case "tun_active":
+          return t(w.fake_ip ? "warn_tun_active_fakeip" : "warn_tun_active", { adapters: w.adapters || "TUN" });
+        case "tun_hijack":
+          return t("warn_tun_hijack", { endpoint: w.endpoint || "-", egress: w.egress || w.adapters || "TUN", rtt: (w.rtt_ms || 0).toFixed(1) });
+        case "high_rtt":
+          return t("warn_high_rtt", { endpoint: w.endpoint || "-", rtt: (w.rtt_ms || 0).toFixed(1) });
+        case "proxy_env":
+          return t("warn_proxy_env", { vars: w.vars || "" });
+        default:
+          return w.message || "";
+      }
+    };
+    const detailList = Array.isArray(route.warning_details) ? route.warning_details : [];
+    const detailMsgs = new Set(detailList.map((d) => d.message || ""));
+    const warnTexts = [
+      ...detailList.map(formatNetWarn).filter(Boolean),
+      ...(route.warnings || []).filter((raw) => raw && !detailMsgs.has(raw)),
+    ];
+    const warns = warnTexts.map((w) => `<div class="strip-warn mt-10">${esc(w)}</div>`).join("");
     const smokeChips = (d.smoke_steps || []).length
       ? `<div class="chip-wrap mt-10">` + d.smoke_steps.map((s) => `<span class="chip"><span class="dot ${s.OK ? "green" : "rose"}"></span><b>${esc(s.Name)}</b><span>${esc(s.Detail)}</span></span>`).join("") + `</div>`
       : "";
 
+    let egressBadge = "";
+    if (!d.connect_error && route.bypassed_tun && route.egress_interface) {
+      egressBadge = ` <span class="tag tag-green">${esc(t("lc_bypass_tun", { iface: route.egress_interface }))}</span>`;
+    } else if (!d.connect_error && route.egress_interface) {
+      egressBadge = ` <span class="tag tag-muted">${esc(t("lc_egress_nic", { iface: route.egress_interface }))}</span>`;
+    }
+
     out.innerHTML = `
       <div class="kpi-grid">
-        <div class="kpi"><div class="kpi-k">${esc(t("lc_kpi_path"))}</div><div class="kpi-v">${d.connect_error ? `<span class="tag tag-rose">${esc(t("lc_unreachable"))}</span>` : `<span class="tag tag-green">${esc(route.path_type)}</span>`}</div></div>
+        <div class="kpi"><div class="kpi-k">${esc(t("lc_kpi_path"))}</div><div class="kpi-v">${d.connect_error ? `<span class="tag tag-rose">${esc(t("lc_unreachable"))}</span>` : `<span class="tag tag-green">${esc(route.path_type)}</span>${egressBadge}`}</div></div>
         <div class="kpi"><div class="kpi-k">${esc(t("lc_kpi_rtt"))}</div><div class="kpi-v mono">${d.connect_error ? "-" : `${route.avg_rtt_ms.toFixed(1)} ms · ±${(route.jitter_ms || 0).toFixed(1)} ms · ${route.loss_pct.toFixed(0)}%`}</div></div>
         <div class="kpi"><div class="kpi-k">${esc(t("lc_kpi_tls"))}</div><div class="kpi-v">${d.tls_verified ? `<span class="tag tag-green">${esc(t("lc_tls_locked"))}</span> <span class="mono">${esc(d.cert_short)}</span>` : `<span class="tag tag-rose">${esc(t("lc_tls_fail"))}</span>`}</div></div>
         <div class="kpi"><div class="kpi-k">${esc(t("lc_kpi_auth"))}</div><div class="kpi-v">${d.auth_ok ? `<span class="tag tag-green">${esc(t("lc_auth_ok"))}</span>` : `<span class="tag tag-rose">${esc(t("lc_auth_fail"))}</span>`}</div></div>
@@ -1679,8 +1722,8 @@ async function initTransferTab() {
 }
 
 async function loadSideRoots(side) {
-  const sel = document.getElementById(`tx-${side}-presets`);
   const rows = document.getElementById(`tx-${side}-rows`);
+  const st = txState[side];
   try {
     const endpoint = side === "local"
       ? "/ui/api/local/roots"
@@ -1690,8 +1733,24 @@ async function loadSideRoots(side) {
       document.getElementById("tx-remote-name").textContent = d.target_name || d.host_name;
     }
     const presets = d.presets || [];
-    sel.innerHTML = `<option value="">${esc(t("tx_presets_switch"))}</option>` + presets.map((p) => `<option value="${esc(p.path)}">${esc(p.label)} (${esc(p.path)})</option>`).join("");
-    const target = txState[side].path || d.default_path || (presets[0] && presets[0].path) || "";
+    st.homeDir = d.home_dir || "";
+    st.desktopDir = d.desktop_dir || "";
+    st.drives = d.drives || [];
+    st.allowedRoots = d.allowed_roots || [];
+    st.accessMode = d.access_mode || "full_host";
+    st.treeCache = {};
+    st.expanded.clear();
+    if (st.homeDir) {
+      st.pickerTab = "home";
+      st.expanded.add(normPathKey(st.homeDir));
+    } else if (st.allowedRoots.length > 0) {
+      st.pickerTab = "home";
+      st.expanded.add(normPathKey(st.allowedRoots[0].path));
+    } else {
+      st.pickerTab = "drives";
+    }
+    updateDirPickerTabs(side);
+    const target = st.path || d.default_path || (presets[0] && presets[0].path) || "";
     if (target) {
       await txNavigate(side, target, false);
     } else {
@@ -1700,6 +1759,204 @@ async function loadSideRoots(side) {
   } catch (e) {
     rows.innerHTML = `<div class="empty-inline" style="padding:18px;text-align:center;color:var(--rose)">${esc(e.message)}</div>`;
   }
+}
+
+function normPathKey(p) {
+  const s = String(p || "").trim();
+  if (!s) return "";
+  if (/^[a-zA-Z]:[\\/]?$/.test(s)) return s.slice(0, 2).toLowerCase() + "\\";
+  return s.replace(/[\\/]+$/, "").toLowerCase();
+}
+
+function closeDirPickers() {
+  ["local", "remote"].forEach((side) => {
+    txState[side].pickerOpen = false;
+    document.getElementById(`tx-${side}-popover`)?.classList.add("hidden");
+    document.getElementById(`tx-${side}-picker-btn`)?.classList.remove("open");
+  });
+}
+
+function updateDirPickerTabs(side) {
+  const st = txState[side];
+  const tabsEl = document.getElementById(`tx-${side}-pop-tabs`);
+  if (!tabsEl) return;
+  const scopedOnly = st.accessMode === "scoped" && st.allowedRoots.length > 0 && !st.homeDir;
+  if (scopedOnly) {
+    tabsEl.innerHTML = `<button type="button" class="dir-pop-tab active" data-tab="home" onclick="switchDirPickerTab('${side}','home')">${esc(t("tx_picker_allowed"))}</button>`;
+    st.pickerTab = "home";
+    return;
+  }
+  const hasHome = !!st.homeDir;
+  const hasDrives = st.drives.length > 0;
+  if (!hasHome && hasDrives) st.pickerTab = "drives";
+  tabsEl.innerHTML =
+    (hasHome ? `<button type="button" class="dir-pop-tab ${st.pickerTab === "home" ? "active" : ""}" data-tab="home" onclick="switchDirPickerTab('${side}','home')">${esc(t("tx_picker_home"))}</button>` : "") +
+    (hasDrives ? `<button type="button" class="dir-pop-tab ${st.pickerTab === "drives" ? "active" : ""}" data-tab="drives" onclick="switchDirPickerTab('${side}','drives')">${esc(t("tx_picker_drives"))}</button>` : "");
+}
+
+async function toggleDirPicker(ev, side) {
+  if (ev) ev.stopPropagation();
+  closeCtxMenu();
+  const st = txState[side];
+  const wasOpen = st.pickerOpen;
+  closeDirPickers();
+  if (wasOpen) return;
+
+  st.pickerOpen = true;
+  document.getElementById(`tx-${side}-popover`)?.classList.remove("hidden");
+  document.getElementById(`tx-${side}-picker-btn`)?.classList.add("open");
+  const chk = document.getElementById(`tx-${side}-show-hidden`);
+  if (chk) chk.checked = !!st.showHidden;
+
+  updateDirPickerTabs(side);
+  renderDirPicker(side);
+
+  // Preload expanded root folders lazily on first open.
+  const roots = getPickerRootNodes(side);
+  for (const r of roots) {
+    const key = normPathKey(r.path);
+    if (st.expanded.has(key) && !st.treeCache[key]) {
+      fetchDirTreeChildren(side, r.path);
+    }
+  }
+}
+
+function switchDirPickerTab(side, tab) {
+  const st = txState[side];
+  st.pickerTab = tab;
+  updateDirPickerTabs(side);
+  renderDirPicker(side);
+  const roots = getPickerRootNodes(side);
+  for (const r of roots) {
+    const key = normPathKey(r.path);
+    if (st.expanded.has(key) && !st.treeCache[key]) {
+      fetchDirTreeChildren(side, r.path);
+    }
+  }
+}
+
+function getPickerRootNodes(side) {
+  const st = txState[side];
+  if (st.accessMode === "scoped" && st.allowedRoots.length > 0 && !st.homeDir) {
+    return st.allowedRoots.map((r) => ({ label: r.label || r.path, path: r.path, sub: r.path }));
+  }
+  if (st.pickerTab === "drives") {
+    return st.drives.map((d) => ({ label: d.label || d.path, path: d.path, sub: d.path }));
+  }
+  if (st.homeDir) {
+    return [{ label: t("tx_picker_home"), path: st.homeDir, sub: "" }];
+  }
+  return st.drives.map((d) => ({ label: d.label || d.path, path: d.path, sub: d.path }));
+}
+
+async function fetchDirTreeChildren(side, dirPath) {
+  const st = txState[side];
+  const key = normPathKey(dirPath);
+  if (!key || st.treeLoading.has(key)) return;
+  st.treeLoading.add(key);
+  renderDirPicker(side);
+  try {
+    const base = side === "local" ? "/ui/api/local/list" : "/ui/api/remote/fs/list";
+    const qs = new URLSearchParams({ path: dirPath });
+    if (side === "remote" && state.txTarget) qs.set("target", state.txTarget);
+    const d = await api(`${base}?${qs.toString()}`);
+    const dirs = (d.entries || [])
+      .filter((e) => e.type === "dir")
+      .map((e) => ({ name: e.name, path: e.path, hidden: !!e.hidden }));
+    st.treeCache[key] = dirs;
+  } catch (e) {
+    st.treeCache[key] = [];
+  } finally {
+    st.treeLoading.delete(key);
+    if (st.pickerOpen) renderDirPicker(side);
+  }
+}
+
+function toggleDirTreeNode(ev, side, encodedPath) {
+  if (ev) ev.stopPropagation();
+  const dirPath = decodeURIComponent(encodedPath);
+  const st = txState[side];
+  const key = normPathKey(dirPath);
+  if (st.expanded.has(key)) {
+    st.expanded.delete(key);
+    renderDirPicker(side);
+    return;
+  }
+  st.expanded.add(key);
+  renderDirPicker(side);
+  if (!st.treeCache[key]) {
+    fetchDirTreeChildren(side, dirPath);
+  }
+}
+
+function selectDirTreeNode(side, encodedPath) {
+  const dirPath = decodeURIComponent(encodedPath);
+  closeDirPickers();
+  txNavigate(side, dirPath, true);
+}
+
+function toggleShowHidden(side, checked) {
+  const st = txState[side];
+  st.showHidden = !!checked;
+  if (!st.showHidden) {
+    const visibleSet = new Set(getVisibleEntries(side).map(({ e }) => e.path));
+    for (const p of [...st.selected]) {
+      if (!visibleSet.has(p)) st.selected.delete(p);
+    }
+    updateSendButtons();
+  }
+  renderTxRows(side);
+  if (st.pickerOpen) renderDirPicker(side);
+}
+
+const SVG_CHEVRON_R = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 6l6 6-6 6"/></svg>`;
+
+function renderDirPicker(side) {
+  const st = txState[side];
+  const treeEl = document.getElementById(`tx-${side}-pop-tree`);
+  if (!treeEl) return;
+  const curKey = normPathKey(st.path);
+  const roots = getPickerRootNodes(side);
+  if (!roots.length) {
+    treeEl.innerHTML = `<div class="dir-node-hint">${esc(t("tx_picker_empty"))}</div>`;
+    return;
+  }
+
+  const lines = [];
+  const renderNode = (label, path, depth, sub) => {
+    const key = normPathKey(path);
+    const isExp = st.expanded.has(key);
+    const isCur = curKey && curKey === key;
+    const enc = encodeURIComponent(path);
+    const pad = 8 + depth * 18;
+    lines.push(`
+      <div class="dir-node ${isCur ? "active" : ""}" style="padding-left:${pad}px" title="${esc(path)}" onclick="selectDirTreeNode('${side}','${enc}')">
+        <button type="button" class="dir-node-exp ${isExp ? "open" : ""}" onclick="toggleDirTreeNode(event,'${side}','${enc}')" aria-label="Toggle">${SVG_CHEVRON_R}</button>
+        <span class="dir-node-lbl">${esc(label)}</span>
+        ${sub ? `<span class="dir-node-sub">${esc(sub)}</span>` : ""}
+      </div>
+    `);
+    if (!isExp) return;
+    if (st.treeLoading.has(key)) {
+      lines.push(`<div class="dir-node-hint" style="padding-left:${pad + 24}px">${esc(t("tx_picker_loading"))}</div>`);
+      return;
+    }
+    const cached = st.treeCache[key];
+    if (!cached) return;
+    const children = st.showHidden ? cached : cached.filter((c) => !c.hidden);
+    if (!children.length) {
+      lines.push(`<div class="dir-node-hint" style="padding-left:${pad + 24}px">${esc(t("tx_picker_empty"))}</div>`);
+      return;
+    }
+    for (const ch of children) {
+      renderNode(ch.name, ch.path, depth + 1, "");
+    }
+  };
+
+  for (const r of roots) {
+    renderNode(r.label, r.path, 0, r.sub || "");
+  }
+  treeEl.innerHTML = lines.join("");
 }
 
 async function txNavigate(side, targetPath, pushHistory = true) {
@@ -1722,6 +1979,12 @@ async function txNavigate(side, targetPath, pushHistory = true) {
     st.parent = d.parent || "";
     st.entries = d.entries || [];
     st.selected.clear();
+    const curKey = normPathKey(st.path);
+    if (curKey) {
+      st.treeCache[curKey] = st.entries
+        .filter((e) => e.type === "dir")
+        .map((e) => ({ name: e.name, path: e.path, hidden: !!e.hidden }));
+    }
     document.getElementById(`tx-${side}-path`).value = st.path;
     document.getElementById(`tx-${side}-all`).checked = false;
     renderTxRows(side);
@@ -1786,6 +2049,9 @@ function txSetSort(side, key) {
 function getVisibleEntries(side) {
   const st = txState[side];
   let list = st.entries.map((e, origIdx) => ({ e, origIdx }));
+  if (!st.showHidden) {
+    list = list.filter(({ e }) => !e.hidden);
+  }
   if (st.filter) {
     list = list.filter(({ e }) => (e.name || "").toLowerCase().includes(st.filter));
   }
@@ -1895,7 +2161,10 @@ function ctxRevealLocal() {
   if (ctxTargetPath) txRevealLocal(ctxTargetPath);
 }
 
-document.addEventListener("click", () => closeCtxMenu());
+document.addEventListener("click", () => {
+  closeCtxMenu();
+  closeDirPickers();
+});
 
 function openTxContextMenu(ev, side, idx) {
   ev.preventDefault();
@@ -2046,14 +2315,15 @@ function txToggleOne(side, idx, checked) {
   else st.selected.delete(e.path);
   const row = document.querySelector(`#tx-${side}-rows .tx-row[data-idx="${idx}"]`);
   if (row) row.classList.toggle("selected", checked);
-  document.getElementById(`tx-${side}-all`).checked = st.entries.length > 0 && st.selected.size === st.entries.length;
+  const vis = getVisibleEntries(side);
+  document.getElementById(`tx-${side}-all`).checked = vis.length > 0 && vis.every(({ e: item }) => st.selected.has(item.path));
   updateSendButtons();
 }
 
 function txToggleAll(side, checked) {
   const st = txState[side];
   st.selected.clear();
-  if (checked) st.entries.forEach((e) => st.selected.add(e.path));
+  if (checked) getVisibleEntries(side).forEach(({ e }) => st.selected.add(e.path));
   renderTxRows(side);
   updateSendButtons();
 }

@@ -53,3 +53,8 @@ func SetLaunchAtLogin(_ string, _ bool, _ bool) error {
 
 // IsAutoStartHostEnabled returns false outside Windows.
 func IsAutoStartHostEnabled() bool { return false }
+
+// IsLocalEntryHidden reports whether a local entry starts with a leading dot.
+func IsLocalEntryHidden(_, name string) bool {
+	return strings.HasPrefix(name, ".")
+}

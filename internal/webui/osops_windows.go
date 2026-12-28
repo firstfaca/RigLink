@@ -212,6 +212,23 @@ func IsAutoStartHostEnabled() bool {
 	return rQ == 0 && dataLen > 2
 }
 
+// IsLocalEntryHidden reports whether a local file or folder is dot-prefixed
+// or marked with Windows FILE_ATTRIBUTE_HIDDEN / FILE_ATTRIBUTE_SYSTEM.
+func IsLocalEntryHidden(fullPath, name string) bool {
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	p, err := syscall.UTF16PtrFromString(fullPath)
+	if err != nil {
+		return false
+	}
+	attrs, err := syscall.GetFileAttributes(p)
+	if err != nil {
+		return false
+	}
+	return attrs&(syscall.FILE_ATTRIBUTE_HIDDEN|syscall.FILE_ATTRIBUTE_SYSTEM) != 0
+}
+
 func isProtectedLocalDeletePath(abs string) bool {
 	clean := filepath.Clean(abs)
 	if len(clean) <= 3 && strings.HasSuffix(clean, `\`) {

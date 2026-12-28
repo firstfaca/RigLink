@@ -312,6 +312,12 @@ func (s *Server) handleUpdateRelaunch(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		time.Sleep(250 * time.Millisecond)
 		s.Shutdown()
+		s.mu.Lock()
+		hook := s.beforeRelaunch
+		s.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
 		_ = updater.Relaunch(s.exePath)
 		os.Exit(0)
 	}()

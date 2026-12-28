@@ -183,6 +183,7 @@ func (s *Service) List(req protocol.FSListRequest) (protocol.FSListResponse, err
 					Type:    entryType,
 					Size:    fi.Size(),
 					ModTime: fi.ModTime().UTC(),
+					Hidden:  isEntryHidden(fullPath, de.Name()),
 				})
 			}
 

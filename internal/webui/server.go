@@ -47,8 +47,9 @@ type Server struct {
 	transfers *transferManager
 	updates   *updateManager
 
-	mu          sync.Mutex
-	hostRuntime *server.Runtime
+	mu             sync.Mutex
+	hostRuntime    *server.Runtime
+	beforeRelaunch func()
 }
 
 // NewServer creates a local Web Console server anchored to layout.
@@ -70,6 +71,15 @@ func NewServer(layout paths.Layout, exePath string) (*Server, error) {
 
 // Token returns the session CSRF/API token (useful for tests).
 func (s *Server) Token() string { return s.uiToken }
+
+// SetBeforeRelaunch registers a cleanup hook invoked right before spawning a
+// new executable during auto-update relaunch (e.g. removing tray icon & releasing
+// the single-instance mutex so the replacement process launches cleanly).
+func (s *Server) SetBeforeRelaunch(fn func()) {
+	s.mu.Lock()
+	s.beforeRelaunch = fn
+	s.mu.Unlock()
+}
 
 // Shutdown stops any running in-process HostRuntime and background transfers cleanly.
 func (s *Server) Shutdown() {
@@ -331,7 +341,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	hostName, _ := os.Hostname()
 	localIPs, _ := LocalIPv4Subnets()
 	localIPs = append(localIPs, LocalGlobalIPv6()...)
-	netWarnings := transport.DetectNetworkInterference("", 0, "", "")
+	// Avoid false-alarm TUN banners on the home screen before any actual link
+	// fails or traverses a TUN adapter; Link Check performs live egress/bypass diagnostics.
+	netWarnings := []string{}
 
 	book, _ := config.LoadPeersBook(s.layout.PeersFile(), s.layout.PeerFile())
 	var peerSummary map[string]any
