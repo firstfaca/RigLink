@@ -9,7 +9,7 @@ import (
 //
 //	go build -ldflags="-s -w -H=windowsgui -X riglink/internal/version.Version=v0.1.0" .
 var (
-	Version   = "v0.3.5"
+	Version   = "v0.3.6"
 	Commit    = "dev"
 	BuildDate = ""
 	Repo      = "firstfaca/RigLink"

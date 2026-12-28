@@ -2,6 +2,13 @@
 
 All notable changes to RigLink will be documented in this file.
 
+## [v0.3.6] - 2026-12-29
+
+### Fixed
+- **Defeat Proxy TUN Fake TCP SYN-ACKs (`EOF` / `context deadline exceeded` under Bettbox / Clash / Mihomo TUN)**:
+  - Upgraded direct candidate probing in [dialer.go](internal/transport/dialer.go) from raw TCP connect to **pinned end-to-end TLS handshake verification** (measuring real TLS round-trip latency). Proxy TUN virtual TCP stacks (Wintun/gVisor) that locally ACK unreachable LAN IPv4 addresses in `<1 ms` before dropping or timing out the TLS handshake are now immediately rejected instead of beating real campus IPv6 direct paths.
+  - Suppressed the synthetic `"riglink.peer"` TLS SNI extension in [tls.go](internal/security/tls.go) (RFC 6066 IP-literal `ServerName`) so proxy TUN SNI sniffers never mistake RigLink's logical HTTP URL host for an external domain.
+
 ## [v0.3.5] - 2026-12-28
 
 ### Added & Fixed

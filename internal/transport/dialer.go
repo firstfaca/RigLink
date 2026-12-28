@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"math"
@@ -14,6 +15,7 @@ import (
 
 	"riglink/internal/config"
 	"riglink/internal/discovery"
+	"riglink/internal/security"
 )
 
 const (
@@ -145,6 +147,16 @@ func (c *Connector) Resolve(ctx context.Context, probeRounds int) (RouteResult, 
 		}
 	}
 
+	// Build pinned TLS config for candidate verification so proxy TUN stacks
+	// (e.g. Wintun/gVisor local TCP SYN-ACK in <1ms for unreachable IPv4s) or
+	// unrelated hosts on :8787 can NEVER win candidate probing.
+	var probeTLS *tls.Config
+	if strings.TrimSpace(c.Peer.CertSHA256) != "" {
+		if cfg, err := security.PinnedClientTLSConfig(c.Peer.CertSHA256); err == nil {
+			probeTLS = cfg
+		}
+	}
+
 	// Snapshot active TUN/VPN adapters and candidate physical NICs once for racing.
 	tunAdapters, fakeIPFound := detectTUNAdapters()
 	result.TUNAdapters = tunAdapters
@@ -155,7 +167,7 @@ func (c *Connector) Resolve(ctx context.Context, probeRounds int) (RouteResult, 
 
 	// Stage (a): lan_direct probing across all known candidates (racing physical NIC
 	// bypass against default route whenever an active TUN adapter is present).
-	probes := c.probeAll(ctx, candidates, probeRounds, physNICs)
+	probes := c.probeAll(ctx, candidates, probeRounds, physNICs, probeTLS)
 	result.Candidates = probes
 
 	bestIdx := -1
@@ -321,14 +333,14 @@ func (c *Connector) Resolve(ctx context.Context, probeRounds int) (RouteResult, 
 		len(candidates))
 }
 
-func (c *Connector) probeAll(ctx context.Context, candidates []string, rounds int, physNICs []PhysicalNIC) []CandidateProbe {
+func (c *Connector) probeAll(ctx context.Context, candidates []string, rounds int, physNICs []PhysicalNIC, probeTLS *tls.Config) []CandidateProbe {
 	results := make([]CandidateProbe, len(candidates))
 	var wg sync.WaitGroup
 	for i, addr := range candidates {
 		wg.Add(1)
 		go func(idx int, target string) {
 			defer wg.Done()
-			results[idx] = c.probeCandidate(ctx, target, rounds, physNICs)
+			results[idx] = c.probeCandidate(ctx, target, rounds, physNICs, probeTLS)
 		}(i, addr)
 	}
 	wg.Wait()
@@ -343,7 +355,7 @@ func (c *Connector) probeAll(ctx context.Context, candidates []string, rounds in
 	return results
 }
 
-func (c *Connector) probeCandidate(ctx context.Context, addr string, rounds int, physNICs []PhysicalNIC) CandidateProbe {
+func (c *Connector) probeCandidate(ctx context.Context, addr string, rounds int, physNICs []PhysicalNIC, probeTLS *tls.Config) CandidateProbe {
 	defDialer := &net.Dialer{Timeout: c.ProbeWait}
 	nic := selectPhysicalNICForTarget(addr, physNICs)
 	var bypassDialer *net.Dialer
@@ -356,7 +368,7 @@ func (c *Connector) probeCandidate(ctx context.Context, addr string, rounds int,
 	// System Route. Prefer Physical-NIC Bypass whenever reachable and competitive
 	// so traffic skips Wintun user-space copies while preserving VPN/Tailscale routes.
 	if bypassDialer == nil {
-		return runProbeRounds(ctx, addr, rounds, defDialer, nil)
+		return runProbeRounds(ctx, addr, rounds, defDialer, nil, probeTLS)
 	}
 
 	var defRes, bypRes CandidateProbe
@@ -364,11 +376,11 @@ func (c *Connector) probeCandidate(ctx context.Context, addr string, rounds int,
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		defRes = runProbeRounds(ctx, addr, 1, defDialer, nil)
+		defRes = runProbeRounds(ctx, addr, 1, defDialer, nil, probeTLS)
 	}()
 	go func() {
 		defer wg.Done()
-		bypRes = runProbeRounds(ctx, addr, 1, bypassDialer, nic)
+		bypRes = runProbeRounds(ctx, addr, 1, bypassDialer, nic, probeTLS)
 	}()
 	wg.Wait()
 
@@ -394,14 +406,19 @@ func (c *Connector) probeCandidate(ctx context.Context, addr string, rounds int,
 	}
 
 	if useBypass {
-		return runProbeRounds(ctx, addr, rounds, bypassDialer, nic)
+		return runProbeRounds(ctx, addr, rounds, bypassDialer, nic, probeTLS)
 	}
-	return runProbeRounds(ctx, addr, rounds, defDialer, nil)
+	return runProbeRounds(ctx, addr, rounds, defDialer, nil, probeTLS)
 }
 
-func runProbeRounds(ctx context.Context, addr string, rounds int, d *net.Dialer, nic *PhysicalNIC) CandidateProbe {
+func runProbeRounds(ctx context.Context, addr string, rounds int, d *net.Dialer, nic *PhysicalNIC, probeTLS *tls.Config) CandidateProbe {
 	samples := make([]float64, 0, rounds)
 	var lastErr string
+
+	hsTimeout := d.Timeout
+	if hsTimeout <= 0 {
+		hsTimeout = 1800 * time.Millisecond
+	}
 
 	for r := 0; r < rounds; r++ {
 		if ctx.Err() != nil {
@@ -414,8 +431,34 @@ func runProbeRounds(ctx context.Context, addr string, rounds int, d *net.Dialer,
 			lastErr = err.Error()
 			continue
 		}
-		elapsed := float64(time.Since(start).Microseconds()) / 1000.0
-		_ = conn.Close()
+
+		var elapsed float64
+		if probeTLS != nil {
+			// Perform an end-to-end pinned TLS handshake to defeat Wintun/gVisor
+			// local fake SYN-ACKs (which accept TCP in <1ms and then EOF/timeout
+			// on unreachable IPv4 addresses) and verify exact leaf cert identity.
+			hsStart := time.Now()
+			hsCtx, cancel := context.WithTimeout(ctx, hsTimeout)
+			tlsConn := tls.Client(conn, probeTLS.Clone())
+			hsErr := tlsConn.HandshakeContext(hsCtx)
+			cancel()
+			if hsErr != nil {
+				_ = conn.Close()
+				lastErr = hsErr.Error()
+				if r == 0 {
+					// Fail fast on first round when endpoint fails TLS pinning / EOFs via TUN.
+					break
+				}
+				continue
+			}
+			// Measure real network round-trip via TLS handshake (never fooled by
+			// local Wintun 0.1ms TCP SYN-ACK).
+			elapsed = float64(time.Since(hsStart).Microseconds()) / 1000.0
+			_ = tlsConn.Close()
+		} else {
+			elapsed = float64(time.Since(start).Microseconds()) / 1000.0
+			_ = conn.Close()
+		}
 		samples = append(samples, elapsed)
 		if r+1 < rounds {
 			time.Sleep(40 * time.Millisecond)

@@ -1,8 +1,15 @@
 package transport
 
 import (
+	"context"
+	"crypto/tls"
 	"net"
+	"path/filepath"
 	"testing"
+	"time"
+
+	"riglink/internal/config"
+	"riglink/internal/security"
 )
 
 func TestEvaluateRouteWarningsSuppressesFalseAlarms(t *testing.T) {
@@ -101,5 +108,76 @@ func TestSelectPhysicalNICAndTUNDetection(t *testing.T) {
 	isTUN2, isFake := isTUNOrFakeIPInterface(net.Interface{Name: "CustomAdapter"}, []net.Addr{fakeNet})
 	if !isTUN2 || !isFake {
 		t.Fatalf("expected 198.18.0.1 interface recognized as Fake-IP TUN, got isTUN=%v isFake=%v", isTUN2, isFake)
+	}
+}
+
+func TestProbeRejectsFakeTCPSynAckAndSelectsPinnedTLSHost(t *testing.T) {
+	// 1. Fake Wintun TCP listener: immediately accepts TCP SYN in <0.1ms and
+	// drops with EOF (reproducing Bettbox/Clash Wintun accepting unreachable IPv4).
+	fakeLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fakeLn.Close()
+	go func() {
+		for {
+			c, err := fakeLn.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+
+	// 2. Real pinned-TLS RigLink host listener on another port with slight delay.
+	dir := t.TempDir()
+	cert, fp, _, err := security.LoadOrGenerateIdentity(filepath.Join(dir, "identity.pem"), "TEST-HOST")
+	if err != nil {
+		t.Fatal(err)
+	}
+	realRawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	realLn := tls.NewListener(realRawLn, security.ServerTLSConfig(cert))
+	defer realLn.Close()
+	go func() {
+		for {
+			c, err := realLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				time.Sleep(8 * time.Millisecond)
+				if tc, ok := conn.(*tls.Conn); ok {
+					_ = tc.Handshake()
+				}
+			}(c)
+		}
+	}()
+
+	conn := NewConnector(config.PeerConfig{
+		DeviceID:   "rig-test",
+		HostName:   "TEST-HOST",
+		Endpoints:  []string{fakeLn.Addr().String(), realLn.Addr().String()},
+		CertSHA256: fp,
+	})
+	conn.ProbeWait = 1200 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	route, err := conn.Resolve(ctx, 2)
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if route.Endpoint != realLn.Addr().String() {
+		t.Fatalf("expected pinned TLS endpoint %s to win over fake Wintun TCP %s, got %s (candidates=%+v)",
+			realLn.Addr().String(), fakeLn.Addr().String(), route.Endpoint, route.Candidates)
+	}
+	for _, cand := range route.Candidates {
+		if cand.Address == fakeLn.Addr().String() && cand.Reachable {
+			t.Fatalf("expected fake Wintun TCP listener to be marked unreachable, got %+v", cand)
+		}
 	}
 }

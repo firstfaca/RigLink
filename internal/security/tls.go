@@ -177,6 +177,10 @@ func PinnedClientTLSConfig(expectedSHA256 string) (*tls.Config, error) {
 
 	return &tls.Config{
 		MinVersion: tls.VersionTLS12,
+		// Setting ServerName to an IP literal suppresses the TLS SNI extension
+		// (RFC 6066) so proxy TUN SNI sniffers (e.g. Mihomo/Clash/Bettbox) never
+		// mistake the logical "riglink.peer" URL host for an external DNS domain.
+		ServerName: "127.0.0.1",
 		// Self-signed certs cannot pass system CA validation; cryptographic
 		// identity is strictly enforced by VerifyPeerCertificate below.
 		InsecureSkipVerify: true,
